@@ -36,6 +36,7 @@ teams_ttl_hours = 24         # how long [[hide.team_only]] team membership is ca
 # Holiday themes: a banner under the status bar, an accent color, and sometimes falling/rising particles.
 # Preview any of them with: pr-dash --theme NAME [--date YYYY-MM-DD]
 #   birthday      your configured birthdays (below)
+#   anniversary   your configured anniversaries (below)
 #   newyear       Dec 31 (live countdown) and Jan 1 (fireworks)
 #   valentines    Feb 14
 #   piday         Mar 14 (pi digits, computed live)
@@ -60,3 +61,9 @@ animations = true            # particles, fireworks and twinkling; also off if t
 # [[themes.birthdays]]
 # name = "Sam"
 # date = "1990-06-02"        # or "06-02"; Feb 29 birthdays show on Feb 28 in common years
+
+# Anniversaries: same format, ranked just below birthdays. With a year, the banner shows how many years
+# and the traditional gift for milestones (paper, tin, silver, gold...).
+# [[themes.anniversaries]]
+# name = "Sam & Alex"
+# date = "2015-09-12"

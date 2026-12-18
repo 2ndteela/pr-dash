@@ -11,7 +11,7 @@ A terminal-styled dashboard of the GitHub pull requests waiting on you, plus you
 - Links ticket keys in PR titles (e.g. Jira) to your tracker
 - Favicon and tab title show the queue count and state
 - Flags PRs with new commits since your last review, and your own PRs that are ready to merge
-- Holiday themes (Christmas countdown, New Year's fireworks, Halloween, Pi Day, the Ides of March, solstices and more) and birthdays
+- Holiday themes (Christmas countdown, New Year's fireworks, Halloween, Pi Day, the Ides of March, solstices and more), birthdays and anniversaries
 
 ## Requirements
 
@@ -49,7 +49,7 @@ Optional. Copy [`config.example.toml`](config.example.toml) to `config.toml` nex
 | `[tickets]` | Tracker URL and key pattern for linking tickets in PR titles |
 | `[weather]` | Optional weather widget in the status bar: on/off, location, units |
 | `[cache]` | How long team membership is cached |
-| `[themes]` | Holiday themes on/off, which to skip, hemisphere, animations, and birthdays |
+| `[themes]` | Holiday themes on/off, which to skip, hemisphere, animations, birthdays and anniversaries |
 
 CLI flags and `PR_DASH_*` environment variables override the file.
 

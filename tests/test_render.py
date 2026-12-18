@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from pr_dash import github, render
 from pr_dash.themes import THEME_ORDER, pick_theme
-from pr_dash.themes.birthday import birthdays_on
+from pr_dash.themes.birthday import occasions_on
 from tests.helpers import cfg, pr
 
 
@@ -51,11 +51,23 @@ class ThemeTest(unittest.TestCase):
         self.assertIsNone(pick_theme(date(2026, 7, 9), self.ctx()))
         self.assertIsNone(pick_theme(date(2026, 12, 21), self.ctx(themes={"enabled": False})))
 
+    def test_anniversaries(self):
+        anns = [{"name": "Sam & Alex", "date": "2001-10-31"}, {"name": "Work", "date": "10-31"}]
+        th = pick_theme(date(2026, 10, 31), self.ctx(themes={"anniversaries": anns[:1]}))
+        self.assertEqual(th["name"], "anniversary")  # beats halloween
+        self.assertIn("HAPPY ANNIVERSARY, SAM &amp; ALEX", th["banner"])
+        self.assertIn("25 years · the silver anniversary", th["banner"])
+        th = pick_theme(date(2026, 10, 31), self.ctx(themes={"anniversaries": anns}))
+        self.assertIn("HAPPY ANNIVERSARIES", th["banner"])
+        self.assertIn("Sam &amp; Alex (25 years) · Work", th["banner"])
+        both = {"anniversaries": anns, "birthdays": [{"name": "Kid", "date": "10-31"}]}
+        self.assertEqual(pick_theme(date(2026, 10, 31), self.ctx(themes=both))["name"], "birthday")
+
     def test_birthdays(self):
         bdays = [{"name": "Leap", "date": "2000-02-29"}, {"name": "Sam", "date": "06-02"}]
-        self.assertEqual(birthdays_on(date(2027, 2, 28), bdays), [("Leap", 27)])
-        self.assertEqual(birthdays_on(date(2028, 2, 28), bdays), [])
-        self.assertEqual(birthdays_on(date(2026, 6, 2), bdays), [("Sam", None)])
+        self.assertEqual(occasions_on(date(2027, 2, 28), bdays), [("Leap", 27)])
+        self.assertEqual(occasions_on(date(2028, 2, 28), bdays), [])
+        self.assertEqual(occasions_on(date(2026, 6, 2), bdays), [("Sam", None)])
 
 
 if __name__ == "__main__":

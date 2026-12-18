@@ -13,7 +13,8 @@ def theme(name):
     return reg
 
 # Priority when several are active: single days beat multi-day windows.
-THEME_ORDER = ["birthday", "newyear", "valentines", "piday", "idesofmarch", "stpatricks", "maythe4th", "moleday",
+THEME_ORDER = ["birthday", "anniversary", "newyear", "valentines", "piday", "idesofmarch", "stpatricks", "maythe4th",
+               "moleday",
                "halloween", "guyfawkes", "christmas",
                "thanksgiving", "lunarnewyear", "solstice", "equinox"]
 
@@ -42,6 +43,7 @@ THEME_CSS = asset("themes/base.css")
 
 # Importing each theme module registers it via @theme. Keep below the definitions above (circular import).
 from . import (  # noqa: E402,F401
+    anniversary,
     birthday,
     christmas,
     guyfawkes,

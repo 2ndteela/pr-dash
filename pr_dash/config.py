@@ -31,7 +31,8 @@ DEFAULTS = {
     "tickets": {"url": "", "pattern": r"\b([A-Z][A-Z0-9]+-\d+)\b"},
     "weather": {"enabled": False, "location": "", "units": "fahrenheit"},
     "cache": {"teams_ttl_hours": 24},
-    "themes": {"enabled": True, "disabled": [], "hemisphere": "north", "animations": True, "birthdays": []},
+    "themes": {"enabled": True, "disabled": [], "hemisphere": "north", "animations": True, "birthdays": [],
+               "anniversaries": []},
 }
 
 SCHEMA = {  # key -> type, for validation
@@ -42,10 +43,11 @@ SCHEMA = {  # key -> type, for validation
     "tickets": {"url": str, "pattern": str},
     "weather": {"enabled": bool, "location": str, "units": str},
     "cache": {"teams_ttl_hours": int},
-    "themes": {"enabled": bool, "disabled": list, "hemisphere": str, "animations": bool, "birthdays": list},
+    "themes": {"enabled": bool, "disabled": list, "hemisphere": str, "animations": bool, "birthdays": list,
+               "anniversaries": list},
 }
 
-def parse_birthday(s):
+def parse_date(s):
     """'MM-DD' -> (None, m, d); 'YYYY-MM-DD' -> (y, m, d); else None. Feb 29 is allowed."""
     m = re.fullmatch(r"(?:(\d{4})-)?(\d{2})-(\d{2})", s.strip())
     if not m:
@@ -127,10 +129,11 @@ def merge_config(user):
         bad("themes.disabled", f"unknown theme(s) {unknown}; choose from {THEME_ORDER}")
     if th["hemisphere"] not in ("north", "south"):
         bad("themes.hemisphere", 'expected "north" or "south"')
-    for i, b in enumerate(th["birthdays"]):
-        if not (isinstance(b, dict) and isinstance(b.get("name"), str) and b["name"].strip()
-                and isinstance(b.get("date"), str) and parse_birthday(b["date"])):
-            bad(f"themes.birthdays[{i}]", 'needs name = "..." and date = "MM-DD" or "YYYY-MM-DD"')
+    for kind in ("birthdays", "anniversaries"):
+        for i, b in enumerate(th[kind]):
+            if not (isinstance(b, dict) and isinstance(b.get("name"), str) and b["name"].strip()
+                    and isinstance(b.get("date"), str) and parse_date(b["date"])):
+                bad(f"themes.{kind}[{i}]", 'needs name = "..." and date = "MM-DD" or "YYYY-MM-DD"')
     for k in ("refresh_minutes", "background_refresh_minutes"):
         if cfg[k] < 0:
             bad(k, "must be >= 0")
