@@ -14,7 +14,7 @@ def theme(name):
 
 # Priority when several are active: single days beat multi-day windows.
 THEME_ORDER = ["birthday", "newyear", "valentines", "piday", "idesofmarch", "stpatricks", "maythe4th", "moleday",
-               "guyfawkes", "christmas",
+               "halloween", "guyfawkes", "christmas",
                "thanksgiving", "lunarnewyear", "solstice", "equinox"]
 
 def pick_theme(today, ctx):
@@ -45,6 +45,7 @@ from . import (  # noqa: E402,F401
     birthday,
     christmas,
     guyfawkes,
+    halloween,
     idesofmarch,
     lunarnewyear,
     maythe4th,

@@ -46,6 +46,8 @@ class ThemeTest(unittest.TestCase):
         self.assertEqual(pick_theme(date(2026, 12, 21), self.ctx())["name"], "christmas")  # beats solstice
         self.assertEqual(pick_theme(date(2026, 12, 21), self.ctx(themes={"disabled": ["christmas"]}))["name"],
                          "solstice")
+        self.assertEqual(pick_theme(date(2026, 10, 31), self.ctx())["name"], "halloween")
+        self.assertIsNone(pick_theme(date(2026, 10, 30), self.ctx()))
         self.assertIsNone(pick_theme(date(2026, 7, 9), self.ctx()))
         self.assertIsNone(pick_theme(date(2026, 12, 21), self.ctx(themes={"enabled": False})))
 

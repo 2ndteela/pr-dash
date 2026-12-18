@@ -11,7 +11,7 @@ A terminal-styled dashboard of the GitHub pull requests waiting on you, plus you
 - Links ticket keys in PR titles (e.g. Jira) to your tracker
 - Favicon and tab title show the queue count and state
 - Flags PRs with new commits since your last review, and your own PRs that are ready to merge
-- Holiday themes (Christmas countdown, New Year's fireworks, Pi Day, the Ides of March, solstices and more) and birthdays
+- Holiday themes (Christmas countdown, New Year's fireworks, Halloween, Pi Day, the Ides of March, solstices and more) and birthdays
 
 ## Requirements
 
