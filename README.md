@@ -8,6 +8,7 @@ A terminal-styled dashboard of the GitHub pull requests waiting on you, plus you
 - Hides drafts and already-approved PRs, and optionally PRs from outside a team in specific repos
 - Links ticket keys in PR titles (e.g. Jira) to your tracker
 - Favicon and tab title show the queue count and state
+- Flags PRs with new commits since your last review, and your own PRs that are ready to merge
 - Holiday themes (Christmas countdown, New Year's fireworks, Pi Day, the Ides of March, solstices and more) and birthdays
 
 ## Requirements
@@ -26,8 +27,9 @@ ln -s "$PWD/pr-dash/pr-dash" ~/.local/bin/pr-dash   # any directory on your PATH
 
 ```sh
 pr-dash              # write a snapshot to ~/.cache/pr-dash/index.html and open it
-pr-dash --serve      # serve on http://localhost:8765; every reload fetches fresh data
+pr-dash --serve      # serve on http://localhost:8765; fresh data on every reload, auto-refresh every 5 min
 pr-dash --json       # print the filtered PR data as JSON
+pr-dash --summary    # one line, e.g. for a shell prompt or tmux: review[3] need:1 fail:1 · mine[1] ready:1
 pr-dash --help       # all flags
 ```
 
@@ -45,6 +47,16 @@ Optional. Copy [`config.example.toml`](config.example.toml) to `~/.config/pr-das
 | `[themes]` | Holiday themes on/off, which to skip, hemisphere, animations, and birthdays |
 
 CLI flags and `PR_DASH_*` environment variables override the file.
+
+### Shell prompt / tmux
+
+Every fetch caches its result, so `--max-age` makes `--summary` instant when the data is recent:
+
+```sh
+pr-dash --summary --max-age 300   # reuse data up to 5 minutes old
+```
+
+In tmux: `set -g status-right '#(pr-dash --summary --max-age 300)'` with `status-interval 60`.
 
 ### Holiday themes
 

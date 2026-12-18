@@ -39,10 +39,12 @@ from pathlib import Path
 CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pr-dash"
 OUT = CACHE_DIR / "index.html"
 TEAMS_CACHE = CACHE_DIR / "teams.json"
+DATA_CACHE = CACHE_DIR / "data.json"  # last fetch, for --summary --max-age
 CONFIG_PATH = Path(os.environ.get("PR_DASH_CONFIG") or
                    Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-dash" / "config.toml")
 DEFAULTS = {
     "port": 8765,
+    "refresh_minutes": 5,
     "hide": {"drafts": True, "approved": True, "team_only": []},
     "tickets": {"url": "", "pattern": r"\b([A-Z][A-Z0-9]+-\d+)\b"},
     "weather": {"enabled": False, "location": "", "units": "fahrenheit"},
@@ -51,6 +53,7 @@ DEFAULTS = {
 }
 SCHEMA = {  # key -> type, for validation
     "port": int,
+    "refresh_minutes": int,
     "hide": {"drafts": bool, "approved": bool, "team_only": list},
     "tickets": {"url": str, "pattern": str},
     "weather": {"enabled": bool, "location": str, "units": str},
@@ -133,6 +136,8 @@ def load_config(path):
             if not (isinstance(b, dict) and isinstance(b.get("name"), str) and b["name"].strip()
                     and isinstance(b.get("date"), str) and parse_birthday(b["date"])):
                 bad(f"themes.birthdays[{i}]", 'needs name = "..." and date = "MM-DD" or "YYYY-MM-DD"')
+        if cfg["refresh_minutes"] < 0:
+            bad("refresh_minutes", "must be >= 0")
         if cfg["cache"]["teams_ttl_hours"] < 0:
             bad("cache.teams_ttl_hours", "must be >= 0")
     try:
@@ -152,7 +157,7 @@ fragment PR on PullRequest {
         additions deletions changedFiles mergeable reviewDecision headRefName
         author { login }
         repository { nameWithOwner name }
-        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+        commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
         latestReviews(first: 20) { nodes { author { login } state submittedAt } }
         reviewRequests(first: 20) { nodes { requestedReviewer {
           ... on User { login } ... on Team { slug } } } }
@@ -242,19 +247,35 @@ def fetch():
             "shown": shown, "hidden": hidden, "mine": mine}
 
 
+def get_data(max_age=0):
+    """fetch(), or the cached result if it's younger than max_age seconds. Every real fetch refreshes the cache."""
+    if max_age:
+        try:
+            if time.time() - DATA_CACHE.stat().st_mtime < max_age:
+                return json.loads(DATA_CACHE.read_text())
+        except (OSError, ValueError):
+            pass
+    data = fetch()
+    write_private(DATA_CACHE, json.dumps(data))
+    return data
+
+
 def to_row(pr, me):
         author = (pr["author"] or {}).get("login", "ghost")
         repo = pr["repository"]["nameWithOwner"]
         commit = (pr["commits"]["nodes"] or [{}])[0].get("commit") or {}
         reviews = [
-            {"by": r["author"]["login"], "state": r["state"]}
+            {"by": r["author"]["login"], "state": r["state"], "at": r.get("submittedAt")}
             for r in pr["latestReviews"]["nodes"] if r.get("author")
         ]
         requested = [
             n["requestedReviewer"].get("login") or "@" + n["requestedReviewer"].get("slug", "?")
             for n in pr["reviewRequests"]["nodes"] if n.get("requestedReviewer")
         ]
-        mine = next((r["state"] for r in reviews if r["by"].lower() == me.lower()), None)
+        mine_rv = next((r for r in reviews if r["by"].lower() == me.lower()), None)
+        mine = mine_rv and mine_rv["state"]
+        head_at = commit.get("committedDate")
+        ci = (commit.get("statusCheckRollup") or {}).get("state") or "NONE"
         ticket = CFG["tickets"]["re"].search(pr["title"]) if CFG["tickets"]["url"] else None
         return {
             "repo": pr["repository"]["name"],
@@ -268,12 +289,16 @@ def to_row(pr, me):
             "created": pr["createdAt"],
             "updated": pr["updatedAt"],
             "decision": pr["reviewDecision"] or "NONE",
-            "ci": (commit.get("statusCheckRollup") or {}).get("state") or "NONE",
+            "ci": ci,
             "mergeable": pr["mergeable"],
             "size": {"add": pr["additions"], "del": pr["deletions"], "files": pr["changedFiles"]},
             "reviews": reviews,
             "requested": requested,
             "my_review": mine,
+            # new commits since your last review (ISO-8601 UTC strings compare correctly)
+            "rereview": bool(mine_rv and mine_rv["at"] and head_at and head_at > mine_rv["at"]),
+            "ready": (pr["reviewDecision"] == "APPROVED" and ci in ("SUCCESS", "NONE")
+                      and pr["mergeable"] == "MERGEABLE" and not pr["isDraft"]),
             "comments": pr["comments"]["totalCount"],
             "unresolved": sum(1 for t in pr["reviewThreads"]["nodes"] if not t["isResolved"]),
             "ticket": (ticket.group(1) if ticket.re.groups else ticket.group(0)) if ticket else None,
@@ -323,6 +348,8 @@ def row_html(r):
     conflicts = badge("CONFLICTING") if r["mergeable"] == "CONFLICTING" else ""
     draft = '<span class="b muted">[DRAFT]</span> ' if r.get("draft") else ""
     threads = f'<span class="b bad">[{r["unresolved"]} OPEN]</span>' if r["unresolved"] else ""
+    flags = ('<span class="b good" title="approved, CI passing, no conflicts">[READY TO MERGE]</span> ' if r.get("ready") else "") + \
+            ('<span class="b warn" title="new commits since your last review">[NEW COMMITS]</span> ' if r.get("rereview") else "")
     days = (datetime.now(timezone.utc) - datetime.fromisoformat(r["created"].replace("Z", "+00:00"))).days
     stale = " stale" if days >= 7 else ""
     return f"""<tr data-repo="{esc(r['repo'])}" data-created="{esc(r['created'])}" data-updated="{esc(r['updated'])}"
@@ -330,7 +357,7 @@ def row_html(r):
 <td><div class="repo">{esc(r['repo'])}/</div><a class="num" href="{esc(r['url'])}">#{r['number']}</a></td>
 <td><a class="title" href="{esc(r['url'])}">{esc(r['title'])}</a>
   <div class="small">@{esc(r['author'])} <span class="dim">on</span> <span class="branch">{esc(r['branch'])}</span> {(' ' + ticket) if ticket else ''}</div></td>
-<td>{draft}{badge(r['decision'])} {threads}{mine}</td>
+<td>{flags}{draft}{badge(r['decision'])} {threads}{mine}</td>
 <td>{badge(r['ci'])} {conflicts}</td>
 <td>{reviews}{f'<div class="small">waiting: {pending}</div>' if pending else ''}</td>
 <td class="nowrap"><span class="add">+{r['size']['add']}</span> <span class="del">-{r['size']['del']}</span><div class="small">{r['size']['files']}f</div></td>
@@ -949,19 +976,36 @@ def favicon(counts):
     return "data:image/svg+xml," + urllib.parse.quote(svg)
 
 
-def render(data, live=False):
+def tally(data):
+    """(review-queue counts, my-PR counts) shared by the page and --summary."""
     counts = {
         "total": len(data["shown"]),
         "needs": sum(r["decision"] in ("REVIEW_REQUIRED", "NONE") for r in data["shown"]),
         "changes": sum(r["decision"] == "CHANGES_REQUESTED" for r in data["shown"]),
         "failing": sum(r["ci"] in ("FAILURE", "ERROR") for r in data["shown"]),
+        "rereview": sum(bool(r.get("rereview")) for r in data["shown"]),
     }
     mine_counts = {
         "total": len(data["mine"]),
+        "ready": sum(bool(r.get("ready")) for r in data["mine"]),
         "approved": sum(r["decision"] == "APPROVED" for r in data["mine"]),
         "changes": sum(r["decision"] == "CHANGES_REQUESTED" for r in data["mine"]),
         "failing": sum(r["ci"] in ("FAILURE", "ERROR") for r in data["mine"]),
     }
+    return counts, mine_counts
+
+
+def summary_line(data):
+    """One line for shell prompts / tmux: 'review[3] need:1 chg:2 fail:1 new:1 · mine[1] ready:1'."""
+    c, m = tally(data)
+    part = lambda label, n: f" {label}:{n}" if n else ""
+    return (f"review[{c['total']}]{part('need', c['needs'])}{part('chg', c['changes'])}{part('fail', c['failing'])}"
+            f"{part('new', c['rereview'])} · mine[{m['total']}]{part('ready', m['ready'])}{part('chg', m['changes'])}"
+            f"{part('fail', m['failing'])}")
+
+
+def render(data, live=False):
+    counts, mine_counts = tally(data)
     head = "<tr><th>PR</th><th>TITLE</th><th>REVIEW</th><th>CI</th><th>REVIEWERS</th><th data-sort='size'>SIZE</th><th data-sort='created'>AGE</th></tr>"
     rows = "\n".join(row_html(r) for r in data["shown"]) or '<tr><td colspan="7" class="empty">&gt; nothing waiting on you. go outside.</td></tr>'
     mine_rows = "\n".join(row_html(r) for r in data["mine"]) or '<tr><td colspan="7" class="empty">&gt; no open PRs.</td></tr>'
@@ -971,7 +1015,9 @@ def render(data, live=False):
         for r in data["hidden"]
     )
     gen = datetime.fromisoformat(data["generated"]).astimezone().strftime("%H:%M:%S")
-    refresh = '<a class="key" href="/" target="_self">[R]efresh</a>' if live else '<span class="muted">run <span class="branch">pr-dash</span> to refresh</span>'
+    every = CFG["refresh_minutes"] if live else 0
+    auto = f' <span class="dim">· auto in <span id="next">{every}:00</span></span>' if every else ""
+    refresh = '<a class="key" href="/" target="_self" onclick="saveState()">[R]efresh</a>' if live else '<span class="muted">run <span class="branch">pr-dash</span> to refresh</span>'
     repo_opts = "".join(f'<option>{esc(x)}</option>' for x in repos)
     latlon = WX_LATLON
     today = THEME_OPTS["date"] or date.today()
@@ -1055,8 +1101,8 @@ details{{margin-top:20px;color:var(--mut)}}summary{{cursor:pointer}}summary:hove
 </style></head><body class="{"" if CFG["themes"]["animations"] else "noanim"}">
 <div class="bar">
   <span class="tag">pr-dash{esc(th.get("tag", ""))}</span>
-  <a class="win on" href="#review" target="_self">0:review</a>
-  <a class="win" href="#mine" target="_self">1:mine</a>
+  <a class="win on" href="#review" target="_self" title="PRs waiting on your review">review[{counts['total']}]</a>
+  <a class="win" href="#mine" target="_self" title="your open PRs">mine[{mine_counts['total']}]</a>
   <span class="sp"></span>
   <span class="seg wx" id="wx">wx: locating…</span>
   <span class="seg muted" id="date"></span>
@@ -1065,12 +1111,13 @@ details{{margin-top:20px;color:var(--mut)}}summary{{cursor:pointer}}summary:hove
 
 {banner}
 <div class="prompt" id="review"><span class="u">{me}@github</span>:<span class="p">~/reviews</span>$ <span class="c">gh pr list --review-requested=@me</span></div>
-<div class="meta">fetched {esc(gen)} · {counts['total']} open · {refresh}</div>
+<div class="meta">fetched {esc(gen)} · {counts['total']} open · {refresh}{auto}</div>
 <div class="stats">
 {st(counts['total'], 'in queue')}
 {st(counts['needs'], 'need review', 'warn')}
 {st(counts['changes'], 'changes req', 'bad')}
 {st(counts['failing'], 'failing ci', 'bad')}
+{st(counts['rereview'], 'new commits', 'warn')}
 </div>
 <div class="controls">
   <label>repo: <select id="repo"><option value="">*</option>{repo_opts}</select></label>
@@ -1083,6 +1130,7 @@ details{{margin-top:20px;color:var(--mut)}}summary{{cursor:pointer}}summary:hove
 <div class="prompt"><span class="u">{me}@github</span>:<span class="p">~/mine</span>$ <span class="c">gh pr list --author=@me</span></div>
 <div class="stats">
 {st(mine_counts['total'], 'open')}
+{st(mine_counts['ready'], 'ready to merge', 'good')}
 {st(mine_counts['approved'], 'approved', 'good')}
 {st(mine_counts['changes'], 'changes req', 'bad')}
 {st(mine_counts['failing'], 'failing ci', 'bad')}
@@ -1099,7 +1147,21 @@ const tb=th.closest('table').querySelector('tbody');[...tb.querySelectorAll('tr[
 return (k==='size'?(x-y):x.localeCompare(y))*dir[k]}}).forEach(t=>tb.appendChild(t))}});
 addEventListener('keydown',e=>{{if(e.target.matches('input,select'))return;
   if(e.key==='/'){{e.preventDefault();document.getElementById('q').focus()}}
-  if(e.key==='r'&&{'true' if live else 'false'})location.reload()}});
+  if(e.key==='r'&&{'true' if live else 'false'}){{saveState();location.reload()}}}});
+
+// --serve: keep filter/search/scroll across reloads; auto-refresh every refresh_minutes (paused while hidden or typing)
+const STATE='prdash.state';
+function saveState(){{sessionStorage.setItem(STATE,JSON.stringify({{repo:document.getElementById('repo').value,
+  q:document.getElementById('q').value,y:scrollY}}))}}
+try{{const st=JSON.parse(sessionStorage.getItem(STATE)||'null');if(st){{sessionStorage.removeItem(STATE);
+  const sel=document.getElementById('repo');if([...sel.options].some(o=>o.value===st.repo||o.text===st.repo))sel.value=st.repo;
+  document.getElementById('q').value=st.q;apply();scrollTo(0,st.y)}}}}catch(e){{}}
+(function(){{const ms={every}*60e3,el=document.getElementById('next');if(!ms||!el)return;let due=Date.now()+ms;
+  const busy=()=>document.hidden||document.activeElement&&document.activeElement.matches('input,select');
+  setInterval(()=>{{let s=Math.max(0,Math.ceil((due-Date.now())/1e3));
+    if(!s){{if(busy()){{due=Date.now()+15e3;s=15}}else{{saveState();location.reload();return}}}}
+    el.textContent=`${{s/60|0}}:${{String(s%60).padStart(2,'0')}}`}},1000);
+  document.addEventListener('visibilitychange',()=>{{if(!document.hidden&&Date.now()>=due){{saveState();location.reload()}}}})}})();
 
 // date + clock
 const pad=n=>String(n).padStart(2,'0');
@@ -1152,7 +1214,7 @@ def serve(port, open_browser=True):
                 self.send_error(404)
                 return
             try:
-                body, code = render(fetch(), live=True).encode(), 200
+                body, code = render(get_data(), live=True).encode(), 200
             except Exception as e:
                 body, code = f"<pre>{esc(e)}</pre>".encode(), 500
             self.send_response(code)
@@ -1212,6 +1274,10 @@ def main():
     ap.add_argument("--json", action="store_true", help="print filtered PR data as JSON")
     ap.add_argument("--no-open", action="store_true", help="don't open the browser")
     ap.add_argument("--port", type=int, help="port for --serve (default: config, else 8765)")
+    ap.add_argument("--refresh", type=int, metavar="MIN", help="--serve auto-refresh interval in minutes, 0 = off (default: config, else 5)")
+    ap.add_argument("--summary", action="store_true", help="print a one-line summary (for shell prompts / tmux)")
+    ap.add_argument("--max-age", type=int, default=0, metavar="SEC",
+                    help="with --summary/--json: reuse the last fetch if it's newer than SEC seconds")
     ap.add_argument("--config", type=Path, help=f"config file (default: {CONFIG_PATH})")
     ap.add_argument("--weather", metavar="WHERE", help='place name, "lat,lon", or US zip')
     ap.add_argument("--zip", help="US zip code for weather")
@@ -1225,6 +1291,13 @@ def main():
     if args.theme and args.theme != "none" and args.theme not in THEMES:
         ap.error(f"--theme: choose from none, {', '.join(THEME_ORDER)}")
     THEME_OPTS.update(force=args.theme, date=args.date)
+    if args.refresh is not None:
+        if args.refresh < 0:
+            ap.error("--refresh must be >= 0")
+        CFG["refresh_minutes"] = args.refresh
+    if args.summary:  # before weather: keep it fast and quiet
+        print(summary_line(get_data(args.max_age)))
+        return
     if args.no_weather:
         CFG["weather"]["enabled"] = False
     zip_arg = args.zip or os.environ.get("PR_DASH_ZIP")
@@ -1238,7 +1311,7 @@ def main():
     WX_LATLON = resolve_latlon(where) if where and CFG["weather"]["enabled"] else ""
     if args.serve:
         return serve(args.port or CFG["port"], open_browser=not args.no_open)
-    data = fetch()
+    data = get_data(args.max_age if args.json else 0)
     if args.json:
         print(json.dumps(data, indent=2))
         return

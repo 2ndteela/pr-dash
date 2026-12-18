@@ -2,6 +2,7 @@
 # Every key is optional; values shown are the defaults unless noted.
 
 port = 8765                  # for --serve
+refresh_minutes = 5          # --serve auto-refresh; 0 = off
 
 [hide]
 drafts = true                # hide draft PRs from the review queue
