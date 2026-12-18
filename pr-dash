@@ -1,0 +1,609 @@
+#!/usr/bin/env python3
+"""PR review dashboard: open PRs requesting your review, filtered and rendered as HTML.
+
+Usage:
+  pr-dash            generate and open a snapshot
+  pr-dash --serve    serve on http://localhost:<port>, fresh data on every reload
+  pr-dash --json     print the filtered PR data as JSON
+
+Config: $PR_DASH_CONFIG, else $XDG_CONFIG_HOME/pr-dash/config.toml (~/.config/pr-dash/config.toml).
+See config.example.toml. Everything is optional; CLI flags and env vars override the file.
+
+Weather location (first match wins):
+  --weather "Lehi, UT"     place name, looked up via Open-Meteo geocoding
+  --weather 40.39,-111.85  lat,lon
+  --zip 10001              US zip code (also --weather 10001)
+  PR_DASH_WEATHER=...      env var, any of the above (PR_DASH_ZIP, PR_DASH_LATLON also work)
+  [weather] location       config file
+  otherwise the browser's location
+Weather is off unless [weather] enabled = true or one of the above is given; --no-weather wins.
+"""
+import argparse
+import copy
+import html
+import json
+import os
+import re
+import subprocess
+import time
+import urllib.parse
+import urllib.request
+import sys
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pr-dash"
+OUT = CACHE_DIR / "index.html"
+TEAMS_CACHE = CACHE_DIR / "teams.json"
+CONFIG_PATH = Path(os.environ.get("PR_DASH_CONFIG") or
+                   Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-dash" / "config.toml")
+DEFAULTS = {
+    "port": 8765,
+    "hide": {"drafts": True, "approved": True, "team_only": []},
+    "tickets": {"url": "", "pattern": r"\b([A-Z][A-Z0-9]+-\d+)\b"},
+    "weather": {"enabled": False, "location": "", "units": "fahrenheit"},
+    "cache": {"teams_ttl_hours": 24},
+}
+SCHEMA = {  # key -> type, for validation
+    "port": int,
+    "hide": {"drafts": bool, "approved": bool, "team_only": list},
+    "tickets": {"url": str, "pattern": str},
+    "weather": {"enabled": bool, "location": str, "units": str},
+    "cache": {"teams_ttl_hours": int},
+}
+CFG = copy.deepcopy(DEFAULTS)  # replaced in main()
+WX_LATLON = ""  # set in main() from --zip / --weather / PR_DASH_* env / config
+
+
+def load_config(path):
+    """Defaults merged with the TOML file at `path` (if any), validated. Exits on bad config."""
+    cfg = copy.deepcopy(DEFAULTS)
+    if path.exists():
+        try:
+            import tomllib
+        except ImportError:
+            try:
+                import tomli as tomllib
+            except ImportError:
+                sys.exit(f"pr-dash: reading {path} needs Python 3.11+ or `pip3 install tomli`")
+        try:
+            with open(path, "rb") as f:
+                user = tomllib.load(f)
+        except tomllib.TOMLDecodeError as e:
+            sys.exit(f"pr-dash: {path}: {e}")
+
+        def bad(key, why):
+            sys.exit(f"pr-dash: {path}: {key}: {why}")
+
+        for key, val in user.items():
+            spec = SCHEMA.get(key)
+            if spec is None:
+                print(f"pr-dash: {path}: ignoring unknown key {key!r}", file=sys.stderr)
+            elif isinstance(spec, dict):
+                if not isinstance(val, dict):
+                    bad(key, "expected a [table]")
+                for sub, v in val.items():
+                    if sub not in spec:
+                        print(f"pr-dash: {path}: ignoring unknown key {key}.{sub}", file=sys.stderr)
+                    elif not isinstance(v, spec[sub]) or (spec[sub] is int and isinstance(v, bool)):
+                        bad(f"{key}.{sub}", f"expected {spec[sub].__name__}")
+                    else:
+                        cfg[key][sub] = v
+            elif not isinstance(val, spec) or (spec is int and isinstance(val, bool)):
+                bad(key, f"expected {spec.__name__}")
+            else:
+                cfg[key] = val
+
+        for i, rule in enumerate(cfg["hide"]["team_only"]):
+            repos, team = (rule.get("repos"), rule.get("team")) if isinstance(rule, dict) else (None, None)
+            if not (isinstance(repos, list) and repos and all(isinstance(r, str) and r.count("/") == 1 for r in repos)
+                    and isinstance(team, str) and team.count("/") == 1):
+                bad(f"hide.team_only[{i}]", 'needs repos = ["owner/repo", ...] and team = "org/team-slug"')
+        if cfg["weather"]["units"] not in ("fahrenheit", "celsius"):
+            bad("weather.units", 'expected "fahrenheit" or "celsius"')
+        if not 0 < cfg["port"] < 65536:
+            bad("port", "out of range")
+        if cfg["cache"]["teams_ttl_hours"] < 0:
+            bad("cache.teams_ttl_hours", "must be >= 0")
+    try:
+        cfg["tickets"]["re"] = re.compile(cfg["tickets"]["pattern"])
+    except re.error as e:
+        sys.exit(f"pr-dash: tickets.pattern: {e}")
+    return cfg
+
+QUERY = """
+query($q: String!, $mine: String!) {
+  viewer { login }
+  review: search(query: $q, type: ISSUE, first: 100) { nodes { ...PR } }
+  mine: search(query: $mine, type: ISSUE, first: 100) { nodes { ...PR } }
+}
+fragment PR on PullRequest {
+        number title url isDraft createdAt updatedAt
+        additions deletions changedFiles mergeable reviewDecision headRefName
+        author { login }
+        repository { nameWithOwner name }
+        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+        latestReviews(first: 20) { nodes { author { login } state submittedAt } }
+        reviewRequests(first: 20) { nodes { requestedReviewer {
+          ... on User { login } ... on Team { slug } } } }
+        comments { totalCount }
+        reviewThreads(first: 100) { nodes { isResolved } }
+}
+"""
+
+
+def gh(*args):
+    r = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(r.stderr.strip())
+    return r.stdout
+
+
+def team_members(team):
+    org, slug = team.split("/")
+    out = gh("api", f"orgs/{org}/teams/{slug}/members", "--paginate", "-q", ".[].login")
+    return {l.strip().lower() for l in out.splitlines() if l.strip()}
+
+
+def write_private(path, text):
+    """Atomically write `text` to `path`, readable only by the user (dir 700, file 600)."""
+    CACHE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    CACHE_DIR.chmod(0o700)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, 0o600)  # in case tmp already existed with looser perms
+    tmp.replace(path)
+
+
+def all_team_members(teams):
+    """{team: members} for each "org/slug", served from TEAMS_CACHE when younger than cache.teams_ttl_hours."""
+    ttl = CFG["cache"]["teams_ttl_hours"] * 3600
+    try:
+        cache = json.loads(TEAMS_CACHE.read_text()) if ttl else {}
+    except (OSError, ValueError):
+        cache = {}
+    now = time.time()
+    fresh = {t: set(cache[t]["members"]) for t in teams
+             if isinstance(cache.get(t), dict) and now - cache[t].get("at", 0) < ttl}
+    stale = [t for t in teams if t not in fresh]
+    if stale:
+        with ThreadPoolExecutor(len(stale)) as pool:
+            fresh.update(zip(stale, pool.map(team_members, stale)))
+        if ttl:
+            cache.update({t: {"at": now, "members": sorted(fresh[t])} for t in stale})
+            write_private(TEAMS_CACHE, json.dumps(cache))
+    return fresh
+
+
+def fetch():
+    hide = CFG["hide"]
+    teams = sorted({rule["team"] for rule in hide["team_only"]})
+    with ThreadPoolExecutor(2) as pool:
+        prs = pool.submit(gh, "api", "graphql", "-f", f"query={QUERY}",
+                          "-f", "q=is:pr is:open archived:false review-requested:@me",
+                          "-f", "mine=is:pr is:open archived:false author:@me")
+        members = pool.submit(all_team_members, teams) if teams else None
+        data = json.loads(prs.result())["data"]
+        members = members.result() if members else {}
+    me = data["viewer"]["login"]
+    team_only = {}  # repo (lowercase) -> set of allowed authors
+    for rule in hide["team_only"]:
+        for repo in rule["repos"]:
+            team_only.setdefault(repo.lower(), set()).update(members[rule["team"]])
+    shown, hidden = [], []
+    for pr in data["review"]["nodes"]:
+        if not pr:
+            continue
+        row = to_row(pr, me)
+        author, repo = row["author"], row["repo_full"]
+        reason = None
+        if hide["drafts"] and pr["isDraft"]:
+            reason = "draft"
+        elif hide["approved"] and pr["reviewDecision"] == "APPROVED":
+            reason = "approved"
+        elif repo.lower() in team_only and author.lower() not in team_only[repo.lower()]:
+            reason = "not team"
+        (hidden if reason else shown).append({**row, "hidden": reason} if reason else row)
+    shown.sort(key=lambda r: r["created"])
+    mine = sorted((to_row(pr, me) for pr in data["mine"]["nodes"] if pr), key=lambda r: r["created"])
+    return {"me": me, "generated": datetime.now(timezone.utc).isoformat(),
+            "shown": shown, "hidden": hidden, "mine": mine}
+
+
+def to_row(pr, me):
+        author = (pr["author"] or {}).get("login", "ghost")
+        repo = pr["repository"]["nameWithOwner"]
+        commit = (pr["commits"]["nodes"] or [{}])[0].get("commit") or {}
+        reviews = [
+            {"by": r["author"]["login"], "state": r["state"]}
+            for r in pr["latestReviews"]["nodes"] if r.get("author")
+        ]
+        requested = [
+            n["requestedReviewer"].get("login") or "@" + n["requestedReviewer"].get("slug", "?")
+            for n in pr["reviewRequests"]["nodes"] if n.get("requestedReviewer")
+        ]
+        mine = next((r["state"] for r in reviews if r["by"].lower() == me.lower()), None)
+        ticket = CFG["tickets"]["re"].search(pr["title"]) if CFG["tickets"]["url"] else None
+        return {
+            "repo": pr["repository"]["name"],
+            "repo_full": repo,
+            "draft": pr["isDraft"],
+            "number": pr["number"],
+            "title": pr["title"],
+            "url": pr["url"],
+            "author": author,
+            "branch": pr["headRefName"],
+            "created": pr["createdAt"],
+            "updated": pr["updatedAt"],
+            "decision": pr["reviewDecision"] or "NONE",
+            "ci": (commit.get("statusCheckRollup") or {}).get("state") or "NONE",
+            "mergeable": pr["mergeable"],
+            "size": {"add": pr["additions"], "del": pr["deletions"], "files": pr["changedFiles"]},
+            "reviews": reviews,
+            "requested": requested,
+            "my_review": mine,
+            "comments": pr["comments"]["totalCount"],
+            "unresolved": sum(1 for t in pr["reviewThreads"]["nodes"] if not t["isResolved"]),
+            "ticket": (ticket.group(1) if ticket.re.groups else ticket.group(0)) if ticket else None,
+        }
+
+
+def esc(v):
+    return html.escape(str(v), quote=True)
+
+
+def age(iso):
+    d = datetime.now(timezone.utc) - datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    if d.days >= 1:
+        return f"{d.days}d"
+    h = d.seconds // 3600
+    return f"{h}h" if h else f"{d.seconds // 60}m"
+
+
+BADGE = {
+    "REVIEW_REQUIRED": ("NEEDS REVIEW", "warn"),
+    "CHANGES_REQUESTED": ("CHANGES REQ", "bad"),
+    "APPROVED": ("APPROVED", "good"),
+    "NONE": ("NO REVIEWS", "muted"),
+    "SUCCESS": ("PASS", "good"),
+    "FAILURE": ("FAIL", "bad"),
+    "ERROR": ("ERROR", "bad"),
+    "PENDING": ("RUNNING", "warn"),
+    "EXPECTED": ("WAITING", "warn"),
+    "CONFLICTING": ("CONFLICT", "bad"),
+}
+REVIEW_ICON = {"APPROVED": "+", "CHANGES_REQUESTED": "x", "COMMENTED": "~", "DISMISSED": "-", "PENDING": "."}
+
+
+def badge(key):
+    label, cls = BADGE.get(key, (key.upper(), "muted"))
+    return f'<span class="b {cls}">[{esc(label)}]</span>'
+
+
+def row_html(r):
+    reviews = " ".join(
+        f'<span class="rv {esc(v["state"].lower())}" title="{esc(v["state"])}">{REVIEW_ICON.get(v["state"], "?")}{esc(v["by"])}</span>'
+        for v in r["reviews"]
+    ) or '<span class="muted">--</span>'
+    pending = ", ".join(esc(x) for x in r["requested"])
+    ticket = f'<a href="{esc(CFG["tickets"]["url"] + r["ticket"])}">{esc(r["ticket"])}</a>' if r["ticket"] else ""
+    mine = f'<div class="small">you: {esc(r["my_review"].lower().replace("_", " "))}</div>' if r["my_review"] else ""
+    conflicts = badge("CONFLICTING") if r["mergeable"] == "CONFLICTING" else ""
+    draft = '<span class="b muted">[DRAFT]</span> ' if r.get("draft") else ""
+    threads = f'<span class="b bad">[{r["unresolved"]} OPEN]</span>' if r["unresolved"] else ""
+    days = (datetime.now(timezone.utc) - datetime.fromisoformat(r["created"].replace("Z", "+00:00"))).days
+    stale = " stale" if days >= 7 else ""
+    return f"""<tr data-repo="{esc(r['repo'])}" data-created="{esc(r['created'])}" data-updated="{esc(r['updated'])}"
+  data-size="{r['size']['add'] + r['size']['del']}" data-hidden="{esc(r.get('hidden') or '')}">
+<td><div class="repo">{esc(r['repo'])}/</div><a class="num" href="{esc(r['url'])}">#{r['number']}</a></td>
+<td><a class="title" href="{esc(r['url'])}">{esc(r['title'])}</a>
+  <div class="small">@{esc(r['author'])} <span class="dim">on</span> <span class="branch">{esc(r['branch'])}</span> {(' ' + ticket) if ticket else ''}</div></td>
+<td>{draft}{badge(r['decision'])} {threads}{mine}</td>
+<td>{badge(r['ci'])} {conflicts}</td>
+<td>{reviews}{f'<div class="small">waiting: {pending}</div>' if pending else ''}</td>
+<td class="nowrap"><span class="add">+{r['size']['add']}</span> <span class="del">-{r['size']['del']}</span><div class="small">{r['size']['files']}f</div></td>
+<td class="nowrap{stale}" title="{esc(r['created'])}">{age(r['created'])}<div class="small">upd {age(r['updated'])}</div></td>
+</tr>"""
+
+
+def stat(n, label, cls=""):
+    return f'<div class="stat"><b class="{cls}">{n:02d}</b><span>{esc(label)}</span></div>'
+
+
+def favicon(counts):
+    """Terminal-style PR glyph; corner dot = queue state (red: changes/failing, amber: needs review, none: clear)."""
+    dot = "#f85149" if counts["changes"] or counts["failing"] else "#d29922" if counts["needs"] else None
+    badge = f'<circle cx="25" cy="7" r="5.5" fill="{dot}" stroke="#07090c" stroke-width="2"/>' if dot else ""
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+           '<rect x="1" y="1" width="30" height="30" rx="6" fill="#0d1117" stroke="#1f262e" stroke-width="2"/>'
+           '<g fill="none" stroke="#3fb950" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">'
+           '<circle cx="10" cy="9" r="3"/><circle cx="10" cy="23" r="3"/><circle cx="22" cy="23" r="3"/>'
+           '<path d="M10 12v8M22 20v-6a3 3 0 0 0-3-3h-4M17.5 8.5 15 11l2.5 2.5"/></g>'
+           f'{badge}</svg>')
+    return "data:image/svg+xml," + urllib.parse.quote(svg)
+
+
+def render(data, live=False):
+    counts = {
+        "total": len(data["shown"]),
+        "needs": sum(r["decision"] in ("REVIEW_REQUIRED", "NONE") for r in data["shown"]),
+        "changes": sum(r["decision"] == "CHANGES_REQUESTED" for r in data["shown"]),
+        "failing": sum(r["ci"] in ("FAILURE", "ERROR") for r in data["shown"]),
+    }
+    mine_counts = {
+        "total": len(data["mine"]),
+        "approved": sum(r["decision"] == "APPROVED" for r in data["mine"]),
+        "changes": sum(r["decision"] == "CHANGES_REQUESTED" for r in data["mine"]),
+        "failing": sum(r["ci"] in ("FAILURE", "ERROR") for r in data["mine"]),
+    }
+    head = "<tr><th>PR</th><th>TITLE</th><th>REVIEW</th><th>CI</th><th>REVIEWERS</th><th data-sort='size'>SIZE</th><th data-sort='created'>AGE</th></tr>"
+    rows = "\n".join(row_html(r) for r in data["shown"]) or '<tr><td colspan="7" class="empty">&gt; nothing waiting on you. go outside.</td></tr>'
+    mine_rows = "\n".join(row_html(r) for r in data["mine"]) or '<tr><td colspan="7" class="empty">&gt; no open PRs.</td></tr>'
+    repos = sorted({r["repo"] for r in data["shown"] + data["mine"]})
+    hidden_rows = "\n".join(
+        f'<li><span class="b muted">[{esc(r["hidden"]).upper()}]</span> <a href="{esc(r["url"])}">{esc(r["repo"])}#{r["number"]}</a> {esc(r["title"])} <span class="muted">@{esc(r["author"])}</span></li>'
+        for r in data["hidden"]
+    )
+    gen = datetime.fromisoformat(data["generated"]).astimezone().strftime("%H:%M:%S")
+    refresh = '<a class="key" href="/" target="_self">[R]efresh</a>' if live else '<span class="muted">run <span class="branch">pr-dash</span> to refresh</span>'
+    repo_opts = "".join(f'<option>{esc(x)}</option>' for x in repos)
+    latlon = WX_LATLON
+    wx = CFG["weather"]
+    celsius = wx["units"] == "celsius"
+    hide = CFG["hide"]
+    reasons = (["approved"] if hide["approved"] else []) + (["drafts"] if hide["drafts"] else []) + [
+        "non-team " + ", ".join(r.split("/")[1] for r in rule["repos"]) for rule in hide["team_only"]]
+    hidden_block = (f'<details><summary>{len(data["hidden"])} hidden ({esc(", ".join(reasons))})</summary>'
+                    f'<ul>{hidden_rows}</ul></details>') if reasons else ""
+    me = esc(data["me"])
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>[{counts['total']}] pr-dash</title>
+<link rel="icon" type="image/svg+xml" href="{favicon(counts)}">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<base target="_blank">
+<style>
+:root{{--bg:#07090c;--fg:#d6dde6;--mut:#7d8590;--dim:#4a525c;--line:#1f262e;--card:#0d1117;--good:#3fb950;--bad:#f85149;--warn:#d29922;--link:#4493f8;--glow:0 0 6px}}
+*{{box-sizing:border-box}}
+html{{background:var(--bg)}}
+body{{margin:0;padding:0 28px 48px;font:13.5px/1.5 "JetBrains Mono","SF Mono","Berkeley Mono",Menlo,Consolas,monospace;color:var(--fg);
+  background:radial-gradient(ellipse at center,#0c1016 0%,var(--bg) 75%);min-height:100vh;text-shadow:0 0 2px rgba(214,221,230,.25)}}
+body::after{{content:"";position:fixed;inset:0;pointer-events:none;z-index:9;
+  background:repeating-linear-gradient(to bottom,rgba(255,255,255,.025) 0 1px,transparent 1px 3px);mix-blend-mode:overlay}}
+a{{color:var(--link);text-decoration:none}}a:hover{{background:var(--link);color:var(--bg);text-shadow:none}}
+.good{{color:var(--good);text-shadow:var(--glow) rgba(63,185,80,.45)}}.bad{{color:var(--bad);text-shadow:var(--glow) rgba(248,81,73,.45)}}
+.warn{{color:var(--warn);text-shadow:var(--glow) rgba(210,153,34,.45)}}.muted{{color:var(--mut)}}.dim{{color:var(--dim)}}
+/* status bar, tmux style */
+.bar{{position:sticky;top:0;z-index:5;margin:0 -28px 20px;display:flex;align-items:center;gap:0;background:#0f141a;border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden}}
+.bar>*{{padding:4px 12px}}
+.bar .tag{{background:var(--good);color:var(--bg);font-weight:700;text-shadow:none}}
+.bar .win{{color:var(--mut)}}.bar .win.on{{color:var(--fg)}}.bar .win.on::after{{content:"*";color:var(--good)}}
+.bar .sp{{flex:1}}
+.bar .seg{{border-left:1px solid var(--line)}}
+.bar .clock{{background:#1a212a;color:var(--fg);font-weight:700}}
+.wx .t{{font-weight:700}}
+/* prompt */
+.prompt{{margin:6px 0 2px;color:var(--mut)}}.prompt .u{{color:var(--good)}}.prompt .p{{color:var(--link)}}.prompt .c{{color:var(--fg)}}
+.meta{{color:var(--dim);margin-bottom:14px}}
+h2{{font-size:13.5px;font-weight:700;margin:40px 0 4px;color:var(--fg);letter-spacing:.04em}}
+h2::before{{content:"## ";color:var(--dim)}}
+/* stat boxes */
+.stats{{display:flex;gap:14px;margin:14px 0 18px;flex-wrap:wrap}}
+.stat{{border:1px solid var(--line);padding:6px 14px 6px;min-width:150px;position:relative;background:var(--card)}}
+.stat::before{{content:"";position:absolute;inset:2px;border:1px dashed #161c23;pointer-events:none}}
+.stat b{{font-size:30px;line-height:1.1;display:block;font-weight:700;letter-spacing:.04em}}
+.stat span{{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.12em}}
+/* controls */
+.controls{{display:flex;gap:18px;margin-bottom:10px;align-items:center;color:var(--mut)}}
+.controls label{{display:flex;gap:6px;align-items:center}}
+select,input{{background:transparent;color:var(--fg);border:0;border-bottom:1px solid var(--dim);padding:2px 2px;font:inherit;outline:none;text-shadow:inherit}}
+select:focus,input:focus{{border-bottom-color:var(--good)}}select option{{background:var(--card)}}
+input::placeholder{{color:var(--dim)}}
+/* table */
+table{{width:100%;border-collapse:collapse}}
+th{{text-align:left;font-size:11px;color:var(--mut);font-weight:700;letter-spacing:.12em;padding:6px 8px;border-top:1px dashed var(--dim);border-bottom:1px dashed var(--dim)}}
+th[data-sort]{{cursor:pointer}}th[data-sort]::after{{content:" ⇅";color:var(--dim)}}th[data-sort]:hover{{color:var(--fg)}}
+td{{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}}
+tbody tr:hover td{{background:#111821}}
+tbody tr:hover td:first-child{{box-shadow:inset 3px 0 0 var(--good)}}
+.repo{{font-size:11.5px;color:var(--mut)}}.num{{font-weight:700}}.title{{font-weight:700;color:var(--fg)}}
+.small{{font-size:11.5px;color:var(--mut);margin-top:3px}}.nowrap{{white-space:nowrap}}
+.branch{{color:#a5d6ff}}
+.b{{display:inline-block;font-size:11.5px;font-weight:700;white-space:nowrap;margin:0 4px 2px 0;letter-spacing:.03em}}
+.rv{{display:inline-block;font-size:11.5px;margin-right:8px;color:var(--mut)}}.rv.approved{{color:var(--good)}}.rv.changes_requested{{color:var(--bad)}}
+.add{{color:var(--good)}}.del{{color:var(--bad)}}.stale{{color:var(--bad);font-weight:700}}
+.empty{{color:var(--mut);padding:28px 8px}}
+details{{margin-top:20px;color:var(--mut)}}summary{{cursor:pointer}}summary:hover{{color:var(--fg)}}details ul{{list-style:none;padding-left:2ch}}details li{{margin:4px 0}}details li::before{{content:"└─ ";color:var(--dim)}}
+.key{{color:var(--warn)}}
+.foot{{margin-top:36px;color:var(--dim);font-size:11.5px}}
+</style></head><body>
+<div class="bar">
+  <span class="tag">pr-dash</span>
+  <a class="win on" href="#review" target="_self">0:review</a>
+  <a class="win" href="#mine" target="_self">1:mine</a>
+  <span class="sp"></span>
+  <span class="seg wx" id="wx">wx: locating…</span>
+  <span class="seg muted" id="date"></span>
+  <span class="seg clock" id="clock">--:--:--</span>
+</div>
+
+<div class="prompt" id="review"><span class="u">{me}@github</span>:<span class="p">~/reviews</span>$ <span class="c">gh pr list --review-requested=@me</span></div>
+<div class="meta">fetched {esc(gen)} · {counts['total']} open · {refresh}</div>
+<div class="stats">
+{stat(counts['total'], 'in queue')}
+{stat(counts['needs'], 'need review', 'warn')}
+{stat(counts['changes'], 'changes req', 'bad')}
+{stat(counts['failing'], 'failing ci', 'bad')}
+</div>
+<div class="controls">
+  <label>repo: <select id="repo"><option value="">*</option>{repo_opts}</select></label>
+  <label>grep: <input id="q" placeholder="title / author" size="28"></label>
+</div>
+<table><thead>{head}</thead><tbody class="rows">{rows}</tbody></table>
+{hidden_block}
+
+<h2 id="mine">MY OPEN PRS</h2>
+<div class="prompt"><span class="u">{me}@github</span>:<span class="p">~/mine</span>$ <span class="c">gh pr list --author=@me</span></div>
+<div class="stats">
+{stat(mine_counts['total'], 'open')}
+{stat(mine_counts['approved'], 'approved', 'good')}
+{stat(mine_counts['changes'], 'changes req', 'bad')}
+{stat(mine_counts['failing'], 'failing ci', 'bad')}
+</div>
+<table><thead>{head}</thead><tbody class="rows">{mine_rows}</tbody></table>
+<div class="foot">-- END OF TRANSMISSION --</div>
+<script>
+const rows=[...document.querySelectorAll('.rows tr[data-repo]')];
+function apply(){{const r=document.getElementById('repo').value,q=document.getElementById('q').value.toLowerCase();
+rows.forEach(t=>{{t.hidden=(r&&t.dataset.repo!==r)||(q&&!t.textContent.toLowerCase().includes(q))}})}}
+document.getElementById('repo').onchange=apply;document.getElementById('q').oninput=apply;
+let dir={{}};document.querySelectorAll('th[data-sort]').forEach(th=>th.onclick=()=>{{const k=th.dataset.sort;dir[k]=-(dir[k]||-1);
+const tb=th.closest('table').querySelector('tbody');[...tb.querySelectorAll('tr[data-repo]')].sort((a,b)=>{{const x=a.dataset[k],y=b.dataset[k];
+return (k==='size'?(x-y):x.localeCompare(y))*dir[k]}}).forEach(t=>tb.appendChild(t))}});
+addEventListener('keydown',e=>{{if(e.target.matches('input,select'))return;
+  if(e.key==='/'){{e.preventDefault();document.getElementById('q').focus()}}
+  if(e.key==='r'&&{'true' if live else 'false'})location.reload()}});
+
+// date + clock
+const pad=n=>String(n).padStart(2,'0');
+function tick(){{const d=new Date();
+  document.getElementById('clock').textContent=`${{pad(d.getHours())}}:${{pad(d.getMinutes())}}:${{pad(d.getSeconds())}}`;
+  document.getElementById('date').textContent=d.toLocaleDateString(undefined,{{weekday:'short',year:'numeric',month:'short',day:'2-digit'}}).toUpperCase()}}
+tick();setInterval(tick,1000);
+
+// weather: Open-Meteo (no key). Location from --weather / PR_DASH_LATLON, else the browser; cached 15 min per location.
+const WX={{0:['clear','good'],1:['mostly clear','good'],2:['partly cloudy',''],3:['overcast','muted'],45:['fog','muted'],48:['rime fog','muted'],
+  51:['drizzle','warn'],53:['drizzle','warn'],55:['heavy drizzle','warn'],56:['freezing drizzle','bad'],57:['freezing drizzle','bad'],
+  61:['light rain','warn'],63:['rain','warn'],65:['heavy rain','bad'],66:['freezing rain','bad'],67:['freezing rain','bad'],
+  71:['light snow','warn'],73:['snow','warn'],75:['heavy snow','bad'],77:['snow grains','warn'],80:['showers','warn'],81:['showers','warn'],
+  82:['violent showers','bad'],85:['snow showers','warn'],86:['heavy snow showers','bad'],95:['thunderstorm','bad'],96:['t-storm + hail','bad'],99:['t-storm + hail','bad']}};
+const wxEl=document.getElementById('wx');
+const WX_ON={'true' if wx['enabled'] else 'false'},WX_C={'true' if celsius else 'false'};
+const WX_KEY='prdash.wx:{esc(latlon)}:'+(WX_C?'c':'f');
+function showWx(w){{const [label,cls]=WX[w.code]||['?',''];
+  wxEl.innerHTML=`<span class="t ${{cls}}">${{Math.round(w.temp)}}°${{WX_C?'C':'F'}}</span> <span class="${{cls}}">${{label}}</span> <span class="dim">H</span> ${{Math.round(w.hi)}} <span class="dim">L</span> ${{Math.round(w.lo)}} <span class="dim">wind</span> ${{Math.round(w.wind)}}${{WX_C?'km/h':'mph'}}`}}
+async function loadWx(lat,lon){{
+  const u=`https://api.open-meteo.com/v1/forecast?latitude=${{lat}}&longitude=${{lon}}&current=temperature_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&temperature_unit=${{WX_C?'celsius':'fahrenheit'}}&wind_speed_unit=${{WX_C?'kmh':'mph'}}&timezone=auto&forecast_days=1`;
+  const j=await (await fetch(u)).json();
+  const w={{temp:j.current.temperature_2m,code:j.current.weather_code,wind:j.current.wind_speed_10m,hi:j.daily.temperature_2m_max[0],lo:j.daily.temperature_2m_min[0],at:Date.now()}};
+  localStorage.setItem(WX_KEY,JSON.stringify(w));showWx(w)}}
+(function(){{
+  if(!WX_ON)return wxEl.remove();
+  try{{const c=JSON.parse(localStorage.getItem(WX_KEY)||'null');if(c&&Date.now()-c.at<9e5){{showWx(c);return}}}}catch(e){{}}
+  const fixed='{esc(latlon)}'.split(',').map(Number);
+  const fail=()=>{{wxEl.innerHTML='<span class="dim">wx: offline</span>'}};
+  if(fixed.length===2&&fixed.every(isFinite))return loadWx(...fixed).catch(fail);
+  if(!navigator.geolocation)return fail();
+  navigator.geolocation.getCurrentPosition(p=>loadWx(p.coords.latitude.toFixed(2),p.coords.longitude.toFixed(2)).catch(fail),fail,{{maximumAge:36e5,timeout:1e4}});
+}})();
+</script></body></html>"""
+
+
+def serve(port, open_browser=True):
+    allowed_hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            # Reject other Host headers so a DNS-rebinding page can't read private PR data via localhost.
+            if (self.headers.get("Host") or "").lower() not in allowed_hosts:
+                self.send_error(403)
+                return
+            if self.path not in ("/", "/index.html"):
+                self.send_error(404)
+                return
+            try:
+                body, code = render(fetch(), live=True).encode(), 200
+            except Exception as e:
+                body, code = f"<pre>{esc(e)}</pre>".encode(), 500
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    url = f"http://localhost:{port}/"
+    print(f"Serving {url} (Ctrl-C to stop)")
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+def resolve_latlon(where):
+    """'lat,lon' passes through; anything else is geocoded. Returns 'lat,lon' or ''."""
+    if re.fullmatch(r"\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*", where):
+        return where.replace(" ", "")
+    zip_code = re.fullmatch(r"\s*(\d{5})(-\d{4})?\s*", where)
+    if zip_code:
+        name, qual = zip_code[1], ""
+        params = {"name": name, "count": 1, "format": "json", "countryCode": "US"}
+    else:
+        name, _, qual = (x.strip() for x in where.partition(","))
+        params = {"name": name, "count": 10, "format": "json"}
+    url = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode(params)
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            results = json.load(r).get("results") or []
+    except Exception as e:
+        print(f"weather: geocoding failed ({e}); falling back to browser location", file=sys.stderr)
+        return ""
+    if qual:
+        q = qual.lower()
+        results = [x for x in results if q in {str(x.get(k, "")).lower() for k in ("admin1", "country", "country_code")}
+                   or q == "".join(w[0] for w in str(x.get("admin1", "")).split()).lower()] or results
+    if not results:
+        print(f"weather: no match for {where!r}; falling back to browser location", file=sys.stderr)
+        return ""
+    hit = results[0]
+    print(f"weather: {hit['name']}, {hit.get('admin1', hit.get('country', ''))} ({hit['latitude']:.2f},{hit['longitude']:.2f})", file=sys.stderr)
+    return f"{hit['latitude']:.2f},{hit['longitude']:.2f}"
+
+
+def main():
+    global CFG, WX_LATLON
+    ap = argparse.ArgumentParser(prog="pr-dash", description="PR review dashboard for the GitHub CLI user.")
+    ap.add_argument("--serve", action="store_true", help="serve live on localhost instead of writing a snapshot")
+    ap.add_argument("--json", action="store_true", help="print filtered PR data as JSON")
+    ap.add_argument("--no-open", action="store_true", help="don't open the browser")
+    ap.add_argument("--port", type=int, help="port for --serve (default: config, else 8765)")
+    ap.add_argument("--config", type=Path, help=f"config file (default: {CONFIG_PATH})")
+    ap.add_argument("--weather", metavar="WHERE", help='place name, "lat,lon", or US zip')
+    ap.add_argument("--zip", help="US zip code for weather")
+    ap.add_argument("--no-weather", action="store_true", help="hide the weather widget")
+    args = ap.parse_args()
+
+    CFG = load_config(args.config or CONFIG_PATH)
+    if args.no_weather:
+        CFG["weather"]["enabled"] = False
+    zip_arg = args.zip or os.environ.get("PR_DASH_ZIP")
+    if zip_arg and not re.fullmatch(r"\s*\d{5}(-\d{4})?\s*", zip_arg):
+        sys.exit(f"--zip expects a 5-digit US zip code, got {zip_arg!r}")
+    override = (args.zip or args.weather or os.environ.get("PR_DASH_WEATHER") or os.environ.get("PR_DASH_ZIP")
+                or os.environ.get("PR_DASH_LATLON"))
+    if override and not args.no_weather:
+        CFG["weather"]["enabled"] = True  # asking for a location means you want weather
+    where = override or CFG["weather"]["location"]
+    WX_LATLON = resolve_latlon(where) if where and CFG["weather"]["enabled"] else ""
+    if args.serve:
+        return serve(args.port or CFG["port"], open_browser=not args.no_open)
+    data = fetch()
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return
+    write_private(OUT, render(data))
+    print(f"{len(data['shown'])} PRs → {OUT}")
+    if not args.no_open:
+        webbrowser.open(OUT.as_uri())
+
+
+if __name__ == "__main__":
+    main()

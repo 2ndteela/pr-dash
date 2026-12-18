@@ -1,0 +1,56 @@
+# pr-dash
+
+A terminal-styled dashboard of the GitHub pull requests waiting on you, plus your own open PRs. One Python file, no dependencies beyond the [GitHub CLI](https://cli.github.com/).
+
+- **Review queue**: open PRs requesting your review, with review state, CI, conflicts, unresolved threads, size and age
+- **Your PRs**: everything you have open, with the same columns
+- Filter by repo, grep titles and authors, sort by size or age (`/` focuses search, `r` reloads in `--serve` mode)
+- Hides drafts and already-approved PRs, and optionally PRs from outside a team in specific repos
+- Links ticket keys in PR titles (e.g. Jira) to your tracker
+- Favicon and tab title show the queue count and state
+
+## Requirements
+
+- Python 3.11+, or Python 3.9–3.10 with [`tomli`](https://pypi.org/project/tomli/) (`pip3 install --user tomli`) if you use a config file
+- [`gh`](https://cli.github.com/), logged in (`gh auth login`). Team filtering (`hide.team_only`) also needs the `read:org` scope: `gh auth refresh -s read:org`
+
+## Install
+
+```sh
+git clone https://github.com/2ndteela/pr-dash.git
+ln -s "$PWD/pr-dash/pr-dash" ~/.local/bin/pr-dash   # any directory on your PATH
+```
+
+## Usage
+
+```sh
+pr-dash              # write a snapshot to ~/.cache/pr-dash/index.html and open it
+pr-dash --serve      # serve on http://localhost:8765; every reload fetches fresh data
+pr-dash --json       # print the filtered PR data as JSON
+pr-dash --help       # all flags
+```
+
+## Configuration
+
+Optional. Copy [`config.example.toml`](config.example.toml) to `~/.config/pr-dash/config.toml` (or point `$PR_DASH_CONFIG` at a file) and edit. It covers:
+
+| Section | What it controls |
+| --- | --- |
+| `port` | Port for `--serve` |
+| `[hide]` | Hiding drafts and approved PRs; `[[hide.team_only]]` rules that only show PRs in given repos from members of a given team |
+| `[tickets]` | Tracker URL and key pattern for linking tickets in PR titles |
+| `[weather]` | Optional weather widget in the status bar: on/off, location, units |
+| `[cache]` | How long team membership is cached |
+
+CLI flags and `PR_DASH_*` environment variables override the file.
+
+## Privacy and data
+
+- All GitHub data comes from `gh`, using your existing login. pr-dash stores no tokens.
+- Snapshots and the team-membership cache are written to `~/.cache/pr-dash/` (or `$XDG_CACHE_HOME/pr-dash/`), readable only by you.
+- `--serve` listens on `127.0.0.1` only and rejects requests whose `Host` isn't `localhost` or `127.0.0.1`, so other websites can't read your PR data through it.
+- **Weather is off by default.** If you turn it on, your location is sent to [Open-Meteo](https://open-meteo.com/) to fetch the forecast: either the place you configure (geocoded by Open-Meteo) or, if none, your browser's geolocation, which the browser asks permission for.
+
+## License
+
+[MIT](LICENSE)

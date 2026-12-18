@@ -1,0 +1,29 @@
+# pr-dash config. Copy to ~/.config/pr-dash/config.toml (or set $PR_DASH_CONFIG).
+# Every key is optional; values shown are the defaults unless noted.
+
+port = 8765                  # for --serve
+
+[hide]
+drafts = true                # hide draft PRs from the review queue
+approved = true              # hide PRs that are already approved
+
+# Only show PRs in these repos when the author is on the given team.
+# Repeat the block for more rules. (Not set by default.)
+# [[hide.team_only]]
+# repos = ["acme/web", "acme/api"]
+# team = "acme/frontend"     # org/team-slug
+
+[tickets]
+# Link ticket keys found in PR titles. Leave url empty to disable.
+url = ""                     # e.g. "https://acme.atlassian.net/browse/"
+pattern = '\b([A-Z][A-Z0-9]+-\d+)\b'   # first capture group (or whole match) is appended to url
+
+[weather]
+# Off by default. When on, your location (from `location` below, or the browser's geolocation
+# prompt if empty) is sent to Open-Meteo (open-meteo.com) to fetch the forecast.
+enabled = false
+location = ""                # "Lehi, UT", "40.39,-111.85", or a US zip; empty = ask the browser
+units = "fahrenheit"         # or "celsius"
+
+[cache]
+teams_ttl_hours = 24         # how long [[hide.team_only]] team membership is cached; 0 = always refetch
