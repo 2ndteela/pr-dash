@@ -8,6 +8,7 @@ A terminal-styled dashboard of the GitHub pull requests waiting on you, plus you
 - Hides drafts and already-approved PRs, and optionally PRs from outside a team in specific repos
 - Links ticket keys in PR titles (e.g. Jira) to your tracker
 - Favicon and tab title show the queue count and state
+- Holiday themes (Christmas countdown, New Year's fireworks, Pi Day, the Ides of March, solstices and more) and birthdays
 
 ## Requirements
 
@@ -41,8 +42,20 @@ Optional. Copy [`config.example.toml`](config.example.toml) to `~/.config/pr-das
 | `[tickets]` | Tracker URL and key pattern for linking tickets in PR titles |
 | `[weather]` | Optional weather widget in the status bar: on/off, location, units |
 | `[cache]` | How long team membership is cached |
+| `[themes]` | Holiday themes on/off, which to skip, hemisphere, animations, and birthdays |
 
 CLI flags and `PR_DASH_*` environment variables override the file.
+
+### Holiday themes
+
+On by default. Each one adds a banner under the status bar and changes the accent color. They're described in [`config.example.toml`](config.example.toml). Preview any theme on any date:
+
+```sh
+pr-dash --theme christmas --date 2026-12-18
+pr-dash --theme none        # turn themes off for one run
+```
+
+The `[x]` on a banner hides it for the rest of the day.
 
 ## Privacy and data
 

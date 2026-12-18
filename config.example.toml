@@ -27,3 +27,31 @@ units = "fahrenheit"         # or "celsius"
 
 [cache]
 teams_ttl_hours = 24         # how long [[hide.team_only]] team membership is cached; 0 = always refetch
+
+[themes]
+# Holiday themes: a banner under the status bar, an accent color, and sometimes falling/rising particles.
+# Preview any of them with: pr-dash --theme NAME [--date YYYY-MM-DD]
+#   birthday      your configured birthdays (below)
+#   newyear       Dec 31 (live countdown) and Jan 1 (fireworks)
+#   valentines    Feb 14
+#   piday         Mar 14 (pi digits, computed live)
+#   idesofmarch   Mar 15 (stats in Roman numerals)
+#   stpatricks    Mar 17
+#   maythe4th     May 4
+#   moleday       Oct 23
+#   guyfawkes     Nov 5 (bonfire night)
+#   christmas     Dec 1-25 Santa countdown on a light string, then the twelve days of Christmas through Jan 5
+#   thanksgiving  US Thanksgiving week (Mon-Fri)
+#   lunarnewyear  Lunar New Year's eve through the following 6 days (2025-2040)
+#   solstice      June/December solstice, +-1 day
+#   equinox       March/September equinox, +-1 day
+# When two overlap, the one higher in this list wins (e.g. Christmas beats the December solstice).
+enabled = true
+disabled = []                # e.g. ["thanksgiving", "moleday"]
+hemisphere = "north"         # "south" swaps spring/autumn and summer/winter
+animations = true            # particles, fireworks and twinkling; also off if the OS asks for reduced motion
+
+# Birthdays get their own theme and beat every holiday. Add the year to show the age.
+# [[themes.birthdays]]
+# name = "Sam"
+# date = "1990-06-02"        # or "06-02"; Feb 29 birthdays show on Feb 28 in common years
