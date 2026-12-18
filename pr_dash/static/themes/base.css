@@ -1,0 +1,13 @@
+/* Shared by all holiday themes: banner, particles, sprites, reduced motion. */
+.fx{position:fixed;inset:0;pointer-events:none;z-index:-1;overflow:hidden}
+.fx i{position:absolute;width:21px;height:21px;background-size:contain;background-repeat:no-repeat;image-rendering:pixelated;opacity:.35;animation:fall linear infinite}
+.fx i.fall{top:-30px}.fx i.rise{bottom:-30px;animation-name:rise}
+@keyframes fall{from{transform:translate(0,0) scale(var(--s))}to{transform:translate(var(--dx),110vh) rotate(var(--r)) scale(var(--s))}}
+@keyframes rise{from{transform:translate(0,0) scale(var(--s))}to{transform:translate(var(--dx),-110vh) rotate(var(--r)) scale(var(--s))}}
+.holiday{position:relative;margin:-8px 0 14px;padding:10px 14px;border:1px dashed var(--line);background:rgba(13,17,23,.6);overflow:hidden}
+.holiday .hx{position:absolute;top:4px;right:8px;color:var(--dim);font-size:11px;z-index:3}
+.holiday .hl{color:var(--accent);font-weight:700;letter-spacing:.06em}
+.holiday .big{font-size:20px}
+.spr{image-rendering:pixelated;display:inline-block;vertical-align:middle}
+@media (prefers-reduced-motion: reduce){.holiday *{animation:none!important}}
+.noanim .holiday *{animation:none!important}

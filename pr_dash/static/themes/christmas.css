@@ -1,0 +1,11 @@
+/* Christmas light string, twinkle, Santa bob, twelve-days verse. */
+.lights{width:100%;height:auto;display:block;overflow:visible}
+.lights .bulb.on{filter:drop-shadow(0 0 5px var(--c));animation:twinkle 2s ease-in-out infinite}
+.lights .bulb.now{animation:pulse 1.2s ease-in-out infinite}
+.lights .bn{font:11px "JetBrains Mono",Menlo,monospace;fill:var(--dim)}.lights .bn.now{fill:var(--fg);font-weight:700}
+.lights .star.on{filter:drop-shadow(0 0 6px #e3b341);animation:twinkle 1.5s ease-in-out infinite}
+.lights .rider{animation:bob 1.6s ease-in-out infinite}
+@keyframes twinkle{50%{opacity:.55}}
+@keyframes pulse{50%{filter:drop-shadow(0 0 11px var(--c)) brightness(1.3)}}
+@keyframes bob{50%{transform:translateY(-2px)}}
+.verse{margin-top:4px;color:var(--mut)}.verse b{color:var(--fg)}.verse .new{color:#e3b341;text-shadow:0 0 6px rgba(227,179,65,.5)}

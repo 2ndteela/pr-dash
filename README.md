@@ -1,6 +1,6 @@
 # pr-dash
 
-A terminal-styled dashboard of the GitHub pull requests waiting on you, plus your own open PRs. One Python file, no dependencies beyond the [GitHub CLI](https://cli.github.com/).
+A terminal-styled dashboard of the GitHub pull requests waiting on you, plus your own open PRs. Plain Python standard library, no dependencies beyond the [GitHub CLI](https://cli.github.com/).
 
 - **Review queue**: open PRs requesting your review, with review state, CI, conflicts, unresolved threads, size and age
 - **Your PRs**: everything you have open, with the same columns
@@ -75,6 +75,28 @@ The `[x]` on a banner hides it for the rest of the day.
 - Snapshots and the team-membership cache are written to `~/.cache/pr-dash/` (or `$XDG_CACHE_HOME/pr-dash/`), readable only by you.
 - `--serve` listens on `127.0.0.1` only and rejects requests whose `Host` isn't `localhost` or `127.0.0.1`, so other websites can't read your PR data through it.
 - **Weather is off by default.** If you turn it on, your location is sent to [Open-Meteo](https://open-meteo.com/) to fetch the forecast: either the place you configure (geocoded by Open-Meteo) or, if none, your browser's geolocation, which the browser asks permission for.
+
+## Project layout
+
+```
+pr-dash                 launcher (symlink this onto your PATH); also: python3 -m pr_dash
+pr_dash/
+  cli.py                flags and the main entry point
+  config.py             config file lookup, defaults, validation (CFG)
+  github.py             gh CLI calls, GraphQL query, filtering, caches
+  render.py             page HTML, rows, badges, stats, --summary line
+  server.py             --serve (localhost only)
+  weather.py            place / zip / lat,lon lookup
+  util.py               escaping, private cache writes, static asset loading
+  static/               style.css and app.js for the page
+    themes/             shared theme CSS/JS and the larger per-theme assets
+  themes/
+    __init__.py         theme registry, priority order, picking today's theme
+    pixel.py            pixel-art sprites as SVG
+    christmas.py ...    one module per holiday (seasons.py has solstices and equinoxes)
+```
+
+To add a theme: create `pr_dash/themes/<name>.py` with a function decorated with `@theme("<name>")`, add the module to the import list at the bottom of `themes/__init__.py`, and place the name in `THEME_ORDER`.
 
 ## License
 
