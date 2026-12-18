@@ -35,7 +35,7 @@ pr-dash --help       # all flags
 
 ## Configuration
 
-Optional. Copy [`config.example.toml`](config.example.toml) to `~/.config/pr-dash/config.toml` (or point `$PR_DASH_CONFIG` at a file) and edit. It covers:
+Optional. Copy [`config.example.toml`](config.example.toml) to `config.toml` next to the script (git-ignored) or to `~/.config/pr-dash/config.toml`, and edit. `--config FILE` or `$PR_DASH_CONFIG` override both; the first one found wins. It covers:
 
 | Section | What it controls |
 | --- | --- |

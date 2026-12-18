@@ -6,7 +6,8 @@ Usage:
   pr-dash --serve    serve on http://localhost:<port>, fresh data on every reload
   pr-dash --json     print the filtered PR data as JSON
 
-Config: $PR_DASH_CONFIG, else $XDG_CONFIG_HOME/pr-dash/config.toml (~/.config/pr-dash/config.toml).
+Config (first found): --config, $PR_DASH_CONFIG, config.toml next to this script,
+$XDG_CONFIG_HOME/pr-dash/config.toml (~/.config/pr-dash/config.toml).
 See config.example.toml. Everything is optional; CLI flags and env vars override the file.
 
 Weather location (first match wins):
@@ -40,8 +41,10 @@ CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "
 OUT = CACHE_DIR / "index.html"
 TEAMS_CACHE = CACHE_DIR / "teams.json"
 DATA_CACHE = CACHE_DIR / "data.json"  # last fetch, for --summary --max-age
-CONFIG_PATH = Path(os.environ.get("PR_DASH_CONFIG") or
-                   Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-dash" / "config.toml")
+SCRIPT_CONFIG = Path(__file__).resolve().parent / "config.toml"  # next to the real script, symlinks resolved
+USER_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "pr-dash" / "config.toml"
+CONFIG_PATH = Path(os.environ["PR_DASH_CONFIG"]) if os.environ.get("PR_DASH_CONFIG") else \
+    SCRIPT_CONFIG if SCRIPT_CONFIG.exists() else USER_CONFIG
 DEFAULTS = {
     "port": 8765,
     "refresh_minutes": 5,

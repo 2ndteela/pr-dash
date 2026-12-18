@@ -1,4 +1,5 @@
-# pr-dash config. Copy to ~/.config/pr-dash/config.toml (or set $PR_DASH_CONFIG).
+# pr-dash config. Copy to config.toml next to the script, or to ~/.config/pr-dash/config.toml
+# (or point $PR_DASH_CONFIG / --config at it).
 # Every key is optional; values shown are the defaults unless noted.
 
 port = 8765                  # for --serve
