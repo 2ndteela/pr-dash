@@ -1,7 +1,6 @@
 """piday holiday theme."""
-from . import theme
 from ..util import asset
-
+from . import theme
 
 PI_JS = asset("themes/piday.js")
 

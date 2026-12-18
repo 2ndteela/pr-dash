@@ -5,11 +5,29 @@ import sys
 import urllib.parse
 import urllib.request
 
+from .config import GEO_CACHE
+from .util import write_private
+
 
 def resolve_latlon(where):
-    """'lat,lon' passes through; anything else is geocoded. Returns 'lat,lon' or ''."""
+    """'lat,lon' passes through; anything else is geocoded (and cached in GEO_CACHE). Returns 'lat,lon' or ''."""
     if re.fullmatch(r"\s*-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*", where):
         return where.replace(" ", "")
+    key = " ".join(where.lower().split())
+    try:
+        cache = json.loads(GEO_CACHE.read_text())
+    except (OSError, ValueError):
+        cache = {}
+    hit = cache.get(key) if isinstance(cache, dict) else None
+    if isinstance(hit, str) and re.fullmatch(r"-?\d+\.\d+,-?\d+\.\d+", hit):
+        return hit
+    latlon = geocode(where)
+    if latlon:
+        write_private(GEO_CACHE, json.dumps({**(cache if isinstance(cache, dict) else {}), key: latlon}))
+    return latlon
+
+def geocode(where):
+    """Open-Meteo lookup of a place name or US zip. Returns 'lat,lon' or ''."""
     zip_code = re.fullmatch(r"\s*(\d{5})(-\d{4})?\s*", where)
     if zip_code:
         name, qual = zip_code[1], ""

@@ -4,7 +4,6 @@ from datetime import date
 from . import theme
 from .pixel import sprite
 
-
 # Lunar New Year dates and zodiac animals (table; no theme outside it).
 LUNAR_NEW_YEAR = {2025: "01-29", 2026: "02-17", 2027: "02-06", 2028: "01-26", 2029: "02-13", 2030: "02-03",
                   2031: "01-23", 2032: "02-11", 2033: "01-31", 2034: "02-19", 2035: "02-08", 2036: "01-28",

@@ -2,7 +2,7 @@
 
 Usage:
   pr-dash            generate and open a snapshot
-  pr-dash --serve    serve on http://localhost:<port>, fresh data on every reload
+  pr-dash --serve    serve on http://localhost:<port>, fresh data on every reload (and hourly in the background)
   pr-dash --json     print the filtered PR data as JSON
 
 Config (first found): --config, $PR_DASH_CONFIG, config.toml next to this script,
@@ -18,25 +18,36 @@ Weather location (first match wins):
   otherwise the browser's location
 Weather is off unless [weather] enabled = true or one of the above is given; --no-weather wins.
 """
-from datetime import date
-from pathlib import Path
 import argparse
 import json
 import os
 import re
 import sys
 import webbrowser
+from datetime import date
+from pathlib import Path
 
-from .config import CFG, CONFIG_PATH, OUT, THEME_OPTS, load_config
+from .config import CONFIG_PATH, OUT, load_config
 from .github import get_data
 from .render import render, summary_line
 from .server import serve
-from .themes import THEMES, THEME_ORDER
+from .themes import THEME_ORDER, THEMES
 from .util import write_private
 from .weather import resolve_latlon
 
+SERVE_MAX_AGE = 30  # --serve: reloads within this many seconds reuse the last fetch
+
 
 def main():
+    try:
+        run()
+    except RuntimeError as e:  # gh failures: missing, timed out, not logged in, API errors
+        sys.exit(f"pr-dash: {e}")
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+def run():
     ap = argparse.ArgumentParser(prog="pr-dash", description="PR review dashboard for the GitHub CLI user.")
     ap.add_argument("--serve", action="store_true", help="serve live on localhost instead of writing a snapshot")
     ap.add_argument("--json", action="store_true", help="print filtered PR data as JSON")
@@ -55,36 +66,37 @@ def main():
                     help="pretend today is this date (to preview themes)")
     args = ap.parse_args()
 
-    CFG.clear()
-    CFG.update(load_config(args.config or CONFIG_PATH))
+    cfg = load_config(args.config or CONFIG_PATH)
     if args.theme and args.theme != "none" and args.theme not in THEMES:
         ap.error(f"--theme: choose from none, {', '.join(THEME_ORDER)}")
-    THEME_OPTS.update(force=args.theme, date=args.date)
     if args.refresh is not None:
         if args.refresh < 0:
             ap.error("--refresh must be >= 0")
-        CFG["refresh_minutes"] = args.refresh
+        cfg["refresh_minutes"] = args.refresh
     if args.summary:  # before weather: keep it fast and quiet
-        print(summary_line(get_data(args.max_age)))
+        print(summary_line(get_data(cfg, args.max_age)))
         return
     if args.no_weather:
-        CFG["weather"]["enabled"] = False
+        cfg["weather"]["enabled"] = False
     zip_arg = args.zip or os.environ.get("PR_DASH_ZIP")
     if zip_arg and not re.fullmatch(r"\s*\d{5}(-\d{4})?\s*", zip_arg):
         sys.exit(f"--zip expects a 5-digit US zip code, got {zip_arg!r}")
     override = (args.zip or args.weather or os.environ.get("PR_DASH_WEATHER") or os.environ.get("PR_DASH_ZIP")
                 or os.environ.get("PR_DASH_LATLON"))
     if override and not args.no_weather:
-        CFG["weather"]["enabled"] = True  # asking for a location means you want weather
-    where = override or CFG["weather"]["location"]
-    CFG["weather"]["latlon"] = resolve_latlon(where) if where and CFG["weather"]["enabled"] else ""
+        cfg["weather"]["enabled"] = True  # asking for a location means you want weather
+    where = override or cfg["weather"]["location"]
+    cfg["weather"]["latlon"] = resolve_latlon(where) if where and cfg["weather"]["enabled"] else ""
+    page_opts = {"theme": args.theme, "today": args.date}
     if args.serve:
-        return serve(args.port or CFG["port"], open_browser=not args.no_open)
-    data = get_data(args.max_age if args.json else 0)
+        page = lambda: render(get_data(cfg, SERVE_MAX_AGE), cfg, live=True, **page_opts)  # noqa: E731
+        return serve(args.port or cfg["port"], page, open_browser=not args.no_open,
+                     refresh=lambda max_age: get_data(cfg, max_age), refresh_every=cfg["background_refresh_minutes"] * 60)
+    data = get_data(cfg, args.max_age if args.json else 0)
     if args.json:
         print(json.dumps(data, indent=2))
         return
-    write_private(OUT, render(data))
+    write_private(OUT, render(data, cfg, **page_opts))
     print(f"{len(data['shown'])} PRs → {OUT}")
     if not args.no_open:
         webbrowser.open(OUT.as_uri())

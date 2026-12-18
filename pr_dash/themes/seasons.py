@@ -1,8 +1,7 @@
 """seasons holiday themes."""
-from datetime import datetime, timezone
 import math
+from datetime import datetime, timezone
 
-from ..config import CFG
 from . import theme
 from .christmas import SNOWFLAKE
 from .pixel import sprite, sprite_uri
@@ -26,10 +25,10 @@ MOON = ["..mmmm.", ".mmm...", "mmm....", "mmm....", "mmm....", ".mmm...", "..mmm
 
 BLOSSOM = ["..p..", ".ppp.", "ppypp", ".ppp.", "..p.."]
 
-def daylight(which):
-    """'14h 52m' of daylight at the weather location on an equinox/solstice, or '' if no location is set."""
+def daylight(which, latlon):
+    """'14h 52m' of daylight at `latlon` ("lat,lon") on an equinox/solstice, or '' if it's empty."""
     try:
-        lat = math.radians(float(CFG["weather"].get("latlon", "").split(",")[0]))
+        lat = math.radians(float(latlon.split(",")[0]))
     except (ValueError, IndexError):
         return ""
     decl = math.radians({"mar": 0, "sep": 0, "jun": 23.44, "dec": -23.44}[which])
@@ -54,8 +53,8 @@ def th_solstice(today, ctx, forced=False):
     if not hit:
         return None
     which, ev = hit
-    summer = (which == "jun") == (CFG["themes"]["hemisphere"] == "north")
-    light = daylight(which)
+    summer = (which == "jun") == (ctx["cfg"]["themes"]["hemisphere"] == "north")
+    light = daylight(which, ctx["cfg"]["weather"].get("latlon", ""))
     when = ev.strftime("%b %d %H:%M").lower()
     if summer:
         art, title, sub, accent = sprite(SUN, {"y": "#e3b341", "Y": "#f5d76e"}, px=5), "SUMMER SOLSTICE", \
@@ -77,9 +76,9 @@ def th_equinox(today, ctx, forced=False):
     if not hit:
         return None
     which, ev = hit
-    spring = (which == "mar") == (CFG["themes"]["hemisphere"] == "north")
+    spring = (which == "mar") == (ctx["cfg"]["themes"]["hemisphere"] == "north")
     accent = "#f778ba" if spring else "#f0883e"
-    light = daylight(which)
+    light = daylight(which, ctx["cfg"]["weather"].get("latlon", ""))
     bar = (f'<div class="eqx"><span class="d">{sprite(SUN, {"y": "#e3b341", "Y": "#f5d76e"}, px=2)}</span>'
            f'<span class="n">{sprite(MOON, {"m": "#cfe3ff"}, px=3)}</span></div>')
     return {"name": "equinox", "accent": accent, "tag": " ◐",

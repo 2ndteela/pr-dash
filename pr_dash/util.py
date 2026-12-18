@@ -2,6 +2,7 @@
 import functools
 import html
 import os
+import tempfile
 from pathlib import Path
 
 from .config import CACHE_DIR
@@ -11,12 +12,15 @@ def write_private(path, text):
     """Atomically write `text` to `path`, readable only by the user (dir 700, file 600)."""
     CACHE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     CACHE_DIR.chmod(0o700)
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.chmod(tmp, 0o600)  # in case tmp already existed with looser perms
-    tmp.replace(path)
+    # Unique temp file (O_EXCL, 0600) so concurrent writers (--serve threads) never share one.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 def esc(v):
     return html.escape(str(v), quote=True)

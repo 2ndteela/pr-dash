@@ -1,8 +1,7 @@
 """newyear holiday theme."""
+from ..util import asset, esc
 from . import theme
 from .birthday import CONFETTI
-from ..util import asset, esc
-
 
 NEWYEAR_JS = asset("themes/newyear.js")
 

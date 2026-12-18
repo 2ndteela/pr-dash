@@ -1,8 +1,7 @@
 """stpatricks holiday theme."""
+from ..util import esc
 from . import theme
 from .pixel import sprite, sprite_uri
-from ..util import esc
-
 
 SHAMROCK = ["...ggg...", "..ggggg..", "gg.ggg.gg", "ggggggggg", "gggg.gggg", ".gg.d.gg.", "....d....",
             "...d.....", "..d......"]

@@ -1,9 +1,10 @@
 """birthday holiday theme."""
-from ..config import CFG, parse_birthday
+import calendar
+
+from ..config import parse_birthday
+from ..util import esc
 from . import theme
 from .pixel import sprite, sprite_uri
-from ..util import esc
-
 
 CONFETTI = [sprite_uri(["cc", "cc"], {"c": c}) for c in ("#f85149", "#3fb950", "#e3b341", "#4493f8", "#db61a2", "#a371f7")]
 
@@ -14,11 +15,11 @@ CAKE = ["...f...f...f...", "...c...c...c...", "...c...c...c...", ".wwwwwwwwwwwww
 CAKE_PAL = {"f": "#ffb347", "c": "#cfe3ff", "w": "#f0f3f6", "r": "#f85149", "b": "#4493f8", "g": "#3fb950",
             "p": "#db61a2", "y": "#e3b341", "d": "#4a525c"}
 
-def birthdays_on(today):
-    """[(name, age or None)] for configured birthdays on `today`; Feb 29 birthdays land on Feb 28 in common years."""
+def birthdays_on(today, birthdays):
+    """[(name, age or None)] for `birthdays` on `today`; Feb 29 birthdays land on Feb 28 in common years."""
     out = []
-    leap = today.year % 4 == 0 and (today.year % 100 != 0 or today.year % 400 == 0)
-    for b in CFG["themes"]["birthdays"]:
+    leap = calendar.isleap(today.year)
+    for b in birthdays:
         y, m, d = parse_birthday(b["date"])
         if (m, d) == (2, 29) and not leap:
             d = 28
@@ -28,7 +29,7 @@ def birthdays_on(today):
 
 @theme("birthday")
 def th_birthday(today, ctx, forced=False):
-    people = birthdays_on(today) or ([(ctx["me"], None)] if forced else [])
+    people = birthdays_on(today, ctx["cfg"]["themes"]["birthdays"]) or ([(ctx["me"], None)] if forced else [])
     if not people:
         return None
     names = " & ".join(esc(n) for n, _ in people) if len(people) < 3 else \

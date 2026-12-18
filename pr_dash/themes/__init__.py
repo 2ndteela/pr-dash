@@ -2,9 +2,7 @@
 
 A theme function takes (today, ctx, forced=False) and returns a dict (name, accent, tag, banner, css,
 js, particles, empty, numfmt) or None when it isn't active."""
-from ..config import CFG
 from ..util import asset
-
 
 THEMES = {}  # name -> fn(today, ctx, forced=False) -> theme dict, or None when not active
 
@@ -20,8 +18,10 @@ THEME_ORDER = ["birthday", "newyear", "valentines", "piday", "idesofmarch", "stp
                "thanksgiving", "lunarnewyear", "solstice", "equinox"]
 
 def pick_theme(today, ctx):
-    """Active theme dict for `today`, honoring [themes] config and --theme. None if no theme applies."""
-    t = CFG["themes"]
+    """Active theme dict for `today`, honoring [themes] config and --theme. None if no theme applies.
+
+    ctx: {"cfg": config dict, "force": theme name / "none" / None, "counts": review counts, "me": login}."""
+    t = ctx["cfg"]["themes"]
     forced = ctx.get("force")
     if forced == "none" or (not forced and not t["enabled"]):
         return None
@@ -41,5 +41,18 @@ THEME_CSS = asset("themes/base.css")
 
 
 # Importing each theme module registers it via @theme. Keep below the definitions above (circular import).
-from . import (birthday, christmas, guyfawkes, idesofmarch, lunarnewyear, maythe4th, moleday,  # noqa: E402,F401
-               newyear, piday, seasons, stpatricks, thanksgiving, valentines)
+from . import (  # noqa: E402,F401
+    birthday,
+    christmas,
+    guyfawkes,
+    idesofmarch,
+    lunarnewyear,
+    maythe4th,
+    moleday,
+    newyear,
+    piday,
+    seasons,
+    stpatricks,
+    thanksgiving,
+    valentines,
+)

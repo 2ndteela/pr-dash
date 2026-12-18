@@ -1,16 +1,15 @@
 """HTML rendering: rows, badges, stat boxes, favicon, counts, the one-line summary, and the full page."""
-from datetime import date, datetime, timezone
 import json
 import urllib.parse
 import urllib.request
+from datetime import date, datetime, timedelta, timezone
 
-from .config import CFG, THEME_OPTS
 from .themes import PARTICLE_JS, THEME_CSS, pick_theme
 from .util import asset, esc
 
 
 def age(iso):
-    d = datetime.now(timezone.utc) - datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    d = max(timedelta(0), datetime.now(timezone.utc) - datetime.fromisoformat(iso.replace("Z", "+00:00")))
     if d.days >= 1:
         return f"{d.days}d"
     h = d.seconds // 3600
@@ -35,17 +34,19 @@ def badge(key):
     label, cls = BADGE.get(key, (key.upper(), "muted"))
     return f'<span class="b {cls}">[{esc(label)}]</span>'
 
-def row_html(r):
+def row_html(r, ticket_url=""):
     reviews = " ".join(
         f'<span class="rv {esc(v["state"].lower())}" title="{esc(v["state"])}">{REVIEW_ICON.get(v["state"], "?")}{esc(v["by"])}</span>'
         for v in r["reviews"]
     ) or '<span class="muted">--</span>'
     pending = ", ".join(esc(x) for x in r["requested"])
-    ticket = f'<a href="{esc(CFG["tickets"]["url"] + r["ticket"])}">{esc(r["ticket"])}</a>' if r["ticket"] else ""
+    ticket = f'<a href="{esc(ticket_url + r["ticket"])}">{esc(r["ticket"])}</a>' if r["ticket"] and ticket_url else ""
     mine = f'<div class="small">you: {esc(r["my_review"].lower().replace("_", " "))}</div>' if r["my_review"] else ""
     conflicts = badge("CONFLICTING") if r["mergeable"] == "CONFLICTING" else ""
     draft = '<span class="b muted">[DRAFT]</span> ' if r.get("draft") else ""
-    threads = f'<span class="b bad">[{r["unresolved"]} OPEN]</span>' if r["unresolved"] else ""
+    more = r.get("unresolved_more")
+    threads = (f'<span class="b bad" title="unresolved review threads{" (only the first 100 threads checked)" if more else ""}">'
+               f'[{r["unresolved"]}{"+" if more else ""} OPEN]</span>') if r["unresolved"] or more else ""
     flags = ('<span class="b good" title="approved, CI passing, no conflicts">[READY TO MERGE]</span> ' if r.get("ready") else "") + \
             ('<span class="b warn" title="new commits since your last review">[NEW COMMITS]</span> ' if r.get("rereview") else "")
     days = (datetime.now(timezone.utc) - datetime.fromisoformat(r["created"].replace("Z", "+00:00"))).days
@@ -103,40 +104,45 @@ def summary_line(data):
             f"{part('new', c['rereview'])} · mine[{m['total']}]{part('ready', m['ready'])}{part('chg', m['changes'])}"
             f"{part('fail', m['failing'])}")
 
-def render(data, live=False):
+def render(data, cfg, live=False, theme=None, today=None):
+    """Full page. theme: forced theme name or "none" (--theme); today: date override (--date)."""
     counts, mine_counts = tally(data)
+    url = cfg["tickets"]["url"]
     head = "<tr><th>PR</th><th>TITLE</th><th>REVIEW</th><th>CI</th><th>REVIEWERS</th><th data-sort='size'>SIZE</th><th data-sort='created'>AGE</th></tr>"
-    rows = "\n".join(row_html(r) for r in data["shown"]) or '<tr><td colspan="7" class="empty">&gt; nothing waiting on you. go outside.</td></tr>'
-    mine_rows = "\n".join(row_html(r) for r in data["mine"]) or '<tr><td colspan="7" class="empty">&gt; no open PRs.</td></tr>'
+    rows = "\n".join(row_html(r, url) for r in data["shown"]) or '<tr><td colspan="7" class="empty">&gt; nothing waiting on you. go outside.</td></tr>'
+    mine_rows = "\n".join(row_html(r, url) for r in data["mine"]) or '<tr><td colspan="7" class="empty">&gt; no open PRs.</td></tr>'
     repos = sorted({r["repo"] for r in data["shown"] + data["mine"]})
     hidden_rows = "\n".join(
         f'<li><span class="b muted">[{esc(r["hidden"]).upper()}]</span> <a href="{esc(r["url"])}">{esc(r["repo"])}#{r["number"]}</a> {esc(r["title"])} <span class="muted">@{esc(r["author"])}</span></li>'
         for r in data["hidden"]
     )
     gen = datetime.fromisoformat(data["generated"]).astimezone().strftime("%H:%M:%S")
-    every = CFG["refresh_minutes"] if live else 0
+    every = cfg["refresh_minutes"] if live else 0
     auto = f' <span class="dim">· auto in <span id="next">{every}:00</span></span>' if every else ""
     refresh = '<a class="key" href="/" target="_self" onclick="saveState()">[R]efresh</a>' if live else '<span class="muted">run <span class="branch">pr-dash</span> to refresh</span>'
     repo_opts = "".join(f'<option>{esc(x)}</option>' for x in repos)
-    latlon = CFG["weather"].get("latlon", "")
-    today = THEME_OPTS["date"] or date.today()
-    th = pick_theme(today, {"force": THEME_OPTS["force"], "counts": counts, "me": data["me"]}) or {}
+    latlon = cfg["weather"].get("latlon", "")
+    today = today or date.today()
+    th = pick_theme(today, {"cfg": cfg, "force": theme, "counts": counts, "me": data["me"]}) or {}
     accent = th.get("accent", "#3fb950")
     theme_js = json.dumps({"name": th.get("name", ""), "day": today.isoformat(), "particles": th.get("particles"),
-                           "anim": CFG["themes"]["animations"]}).replace("</", "<\\/")
+                           "anim": cfg["themes"]["animations"]}).replace("</", "<\\/")
     banner = (f'<div class="holiday" id="holiday"><a class="hx" href="#" target="_self" title="hide for today">[x]</a>'
               f'{th["banner"]}</div>') if th.get("banner") else ""
     st = lambda n, label, cls="": stat(n, label, cls, th.get("numfmt"))
     if not data["shown"] and th.get("empty"):
         rows = f'<tr><td colspan="7" class="empty">&gt; {esc(th["empty"])}</td></tr>'
-    wx = CFG["weather"]
+    wx = cfg["weather"]
     celsius = wx["units"] == "celsius"
-    hide = CFG["hide"]
+    hide = cfg["hide"]
     reasons = (["approved"] if hide["approved"] else []) + (["drafts"] if hide["drafts"] else []) + [
         "non-team " + ", ".join(r.split("/")[1] for r in rule["repos"]) for rule in hide["team_only"]]
     hidden_block = (f'<details><summary>{len(data["hidden"])} hidden ({esc(", ".join(reasons))})</summary>'
                     f'<ul>{hidden_rows}</ul></details>') if reasons else ""
     me = esc(data["me"])
+    trunc = data.get("truncated") or {}
+    cut = lambda k: (f'<div class="meta bad">showing 100 of {trunc[k]}: GitHub search caps results at 100</div>'
+                     if k in trunc else "")
     pd_js = json.dumps({"live": live, "every": every,
                         "wx": {"on": wx["enabled"], "celsius": celsius, "latlon": latlon}}).replace("</", "<\\/")
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>[{counts['total']}] pr-dash</title>
@@ -147,7 +153,7 @@ def render(data, live=False):
 {asset('style.css')}{THEME_CSS}
 {th.get('css', '')}
 :root{{--accent:{accent}}}
-</style></head><body class="{"" if CFG["themes"]["animations"] else "noanim"}">
+</style></head><body class="{"" if cfg["themes"]["animations"] else "noanim"}">
 <div class="bar">
   <span class="tag">pr-dash{esc(th.get("tag", ""))}</span>
   <a class="win on" href="#review" target="_self" title="PRs waiting on your review">review[{counts['total']}]</a>
@@ -172,7 +178,7 @@ def render(data, live=False):
   <label>repo: <select id="repo"><option value="">*</option>{repo_opts}</select></label>
   <label>grep: <input id="q" placeholder="title / author" size="28"></label>
 </div>
-<table><thead>{head}</thead><tbody class="rows">{rows}</tbody></table>
+{cut('review')}<table><thead>{head}</thead><tbody class="rows">{rows}</tbody></table>
 {hidden_block}
 
 <h2 id="mine">MY OPEN PRS</h2>
@@ -184,7 +190,7 @@ def render(data, live=False):
 {st(mine_counts['changes'], 'changes req', 'bad')}
 {st(mine_counts['failing'], 'failing ci', 'bad')}
 </div>
-<table><thead>{head}</thead><tbody class="rows">{mine_rows}</tbody></table>
+{cut('mine')}<table><thead>{head}</thead><tbody class="rows">{mine_rows}</tbody></table>
 <div class="foot">-- END OF TRANSMISSION --</div>
 <script>
 const PD={pd_js};

@@ -3,7 +3,9 @@
 # Every key is optional; values shown are the defaults unless noted.
 
 port = 8765                  # for --serve
-refresh_minutes = 5          # --serve auto-refresh; 0 = off
+refresh_minutes = 5          # --serve: open tabs reload this often; 0 = off
+background_refresh_minutes = 60  # --serve: refetch when data is older than this, tab open or not
+                             # (keeps `--summary --max-age` current); 0 = off
 
 [hide]
 drafts = true                # hide draft PRs from the review queue

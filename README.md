@@ -25,11 +25,14 @@ git clone https://github.com/2ndteela/pr-dash.git
 ln -s "$PWD/pr-dash/pr-dash" ~/.local/bin/pr-dash   # any directory on your PATH
 ```
 
+Or install it as a package: `pipx install ./pr-dash` (pulls in `tomli` on Python < 3.11).
+
 ## Usage
 
 ```sh
 pr-dash              # write a snapshot to ~/.cache/pr-dash/index.html and open it
-pr-dash --serve      # serve on http://localhost:8765; fresh data on every reload, auto-refresh every 5 min
+pr-dash --serve      # serve on http://localhost:8765; fresh data on every reload, auto-refresh every 5 min,
+                     # and a background refetch whenever the data is over an hour old
 pr-dash --json       # print the filtered PR data as JSON
 pr-dash --summary    # one line, e.g. for a shell prompt or tmux: review[3] need:1 fail:1 · mine[1] ready:1
 pr-dash --help       # all flags
@@ -41,7 +44,7 @@ Optional. Copy [`config.example.toml`](config.example.toml) to `config.toml` nex
 
 | Section | What it controls |
 | --- | --- |
-| `port` | Port for `--serve` |
+| `port`, `refresh_minutes`, `background_refresh_minutes` | `--serve` port, tab auto-refresh, background refetch |
 | `[hide]` | Hiding drafts and approved PRs; `[[hide.team_only]]` rules that only show PRs in given repos from members of a given team |
 | `[tickets]` | Tracker URL and key pattern for linking tickets in PR titles |
 | `[weather]` | Optional weather widget in the status bar: on/off, location, units |
@@ -74,8 +77,8 @@ The `[x]` on a banner hides it for the rest of the day.
 ## Privacy and data
 
 - All GitHub data comes from `gh`, using your existing login. pr-dash stores no tokens.
-- Snapshots and the team-membership cache are written to `~/.cache/pr-dash/` (or `$XDG_CACHE_HOME/pr-dash/`), readable only by you.
-- `--serve` listens on `127.0.0.1` only and rejects requests whose `Host` isn't `localhost` or `127.0.0.1`, so other websites can't read your PR data through it.
+- Snapshots, the last fetch, geocoded locations and the team-membership cache are written to `~/.cache/pr-dash/` (or `$XDG_CACHE_HOME/pr-dash/`), readable only by you.
+- `--serve` listens on `127.0.0.1` only and rejects requests whose `Host` isn't `localhost` or `127.0.0.1`, so other websites can't read your PR data through it. Reloads within 30 seconds reuse the last fetch.
 - **Weather is off by default.** If you turn it on, your location is sent to [Open-Meteo](https://open-meteo.com/) to fetch the forecast: either the place you configure (geocoded by Open-Meteo) or, if none, your browser's geolocation, which the browser asks permission for.
 
 ## Project layout
@@ -84,7 +87,7 @@ The `[x]` on a banner hides it for the rest of the day.
 pr-dash                 launcher (symlink this onto your PATH); also: python3 -m pr_dash
 pr_dash/
   cli.py                flags and the main entry point
-  config.py             config file lookup, defaults, validation (CFG)
+  config.py             config file lookup, defaults, validation (merge_config)
   github.py             gh CLI calls, GraphQL query, filtering, caches
   render.py             page HTML, rows, badges, stats, --summary line
   server.py             --serve (localhost only)
@@ -96,7 +99,17 @@ pr_dash/
     __init__.py         theme registry, priority order, picking today's theme
     pixel.py            pixel-art sprites as SVG
     christmas.py ...    one module per holiday (seasons.py has solstices and equinoxes)
+tests/                  unittest suite (stdlib only)
 ```
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests -t .   # stdlib only
+ruff check .                                 # config in pyproject.toml
+```
+
+CI runs both on Python 3.9 and 3.13.
 
 To add a theme: create `pr_dash/themes/<name>.py` with a function decorated with `@theme("<name>")`, add the module to the import list at the bottom of `themes/__init__.py`, and place the name in `THEME_ORDER`.
 

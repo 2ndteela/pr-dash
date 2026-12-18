@@ -1,8 +1,7 @@
 """christmas holiday theme."""
-from . import theme
 from ..util import asset
+from . import theme
 from .pixel import sprite, sprite_uri
-
 
 SNOWFLAKE = ["w..w..w", ".w.w.w.", "..www..", "wwwwwww", "..www..", ".w.w.w.", "w..w..w"]
 
@@ -56,7 +55,7 @@ def light_string(n, lit, rider, rider_pal, star=False):
         rw = len(rider[0]) * 2.2
         rx = (min(lit, n + (1 if star else 0)) - 1) * sp + 20 - rw / 2
         ry = top + 15 - len(rider) * 2.2 - (16 if star and lit > n else 0)  # perch above the star
-        parts.append(f'<g class="rider">' + sprite(rider, rider_pal, px=2.2).replace(
+        parts.append('<g class="rider">' + sprite(rider, rider_pal, px=2.2).replace(
             "<svg ", f'<svg x="{rx:.1f}" y="{ry:.1f}" ', 1) + "</g>")
     return (f'<svg class="lights" style="max-width:{w * 1.2:.0f}px" viewBox="0 0 {w} {h}" '
             f'xmlns="http://www.w3.org/2000/svg">{"".join(parts)}</svg>')

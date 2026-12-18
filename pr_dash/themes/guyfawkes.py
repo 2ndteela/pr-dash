@@ -3,7 +3,6 @@ from . import theme
 from .newyear import NEWYEAR_JS
 from .pixel import sprite
 
-
 BONFIRE = ["....f......", "...fyf..f..", "..fyyf.fyf.", "..fyyyffyf.", ".ffyyyyyyff", ".fyyywyyyf.", "..fyywwyyf.",
            "...fyyyyf..", "..bBbBbBb..", ".BbBbBbBbB.", "bBbBbBbBbBb"]
 

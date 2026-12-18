@@ -1,8 +1,7 @@
 """moleday holiday theme."""
+from ..util import esc
 from . import theme
 from .pixel import sprite
-from ..util import esc
-
 
 MOLE = ["....bbbbbb....", "..bbbbbbbbbb..", ".bbbbbbbbbkbb.", "bbbbbbbbbbbbpp", "bbbbbbbbbbbbb.", ".bbbbbbbbbbb..",
         "..pp....pp...."]

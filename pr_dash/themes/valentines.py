@@ -2,7 +2,6 @@
 from . import theme
 from .pixel import sprite, sprite_uri
 
-
 HEART = [".rr.rr.", "rrrrrrr", "rrrrrrr", ".rrrrr.", "..rrr..", "...r..."]
 
 @theme("valentines")
