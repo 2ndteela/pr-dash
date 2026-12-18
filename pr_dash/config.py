@@ -134,6 +134,9 @@ def merge_config(user):
             if not (isinstance(b, dict) and isinstance(b.get("name"), str) and b["name"].strip()
                     and isinstance(b.get("date"), str) and parse_date(b["date"])):
                 bad(f"themes.{kind}[{i}]", 'needs name = "..." and date = "MM-DD" or "YYYY-MM-DD"')
+    for i, a in enumerate(th["anniversaries"]):
+        if "type" in a and not (isinstance(a["type"], str) and a["type"].strip()):
+            bad(f"themes.anniversaries[{i}].type", 'expected a non-empty string, e.g. "wedding" or "work"')
     for k in ("refresh_minutes", "background_refresh_minutes"):
         if cfg[k] < 0:
             bad(k, "must be >= 0")

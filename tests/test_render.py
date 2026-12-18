@@ -59,15 +59,30 @@ class ThemeTest(unittest.TestCase):
         self.assertIn("25 years · the silver anniversary", th["banner"])
         th = pick_theme(date(2026, 10, 31), self.ctx(themes={"anniversaries": anns}))
         self.assertIn("HAPPY ANNIVERSARIES", th["banner"])
-        self.assertIn("Sam &amp; Alex (25 years) · Work", th["banner"])
+        self.assertIn("Sam &amp; Alex: 25 years · Work<", th["banner"])
+        typed = [{"name": "Sam & Alex", "date": "2001-10-31", "type": "Wedding"},
+                 {"name": "Jeremy", "date": "2023-10-31", "type": "work"},
+                 {"name": "R & K", "date": "2025-10-31", "type": "dating"}]
+        cases = [(typed[0], "HAPPY WEDDING ANNIVERSARY, SAM &amp; ALEX", "silver anniversary"),
+                 (typed[1], "HAPPY WORK ANNIVERSARY, JEREMY", "3 years · here&#x27;s to many more merges."),
+                 (typed[2], "HAPPY DATING ANNIVERSARY, R &amp; K", "1 year · go celebrate.")]
+        for entry, title, line in cases:
+            with self.subTest(type=entry["type"]):
+                banner = pick_theme(date(2026, 10, 31), self.ctx(themes={"anniversaries": [entry]}))["banner"]
+                self.assertIn(title, banner)
+                self.assertIn(line, banner)
+        self.assertNotIn("paper", pick_theme(date(2026, 10, 31), self.ctx(themes={"anniversaries": [typed[2]]}))["banner"])
+        th = pick_theme(date(2026, 10, 31), self.ctx(themes={"anniversaries": typed}))
+        self.assertIn("Sam &amp; Alex: Wedding, 25 years · Jeremy: work, 3 years · R &amp; K: dating, 1 year", th["banner"])
         both = {"anniversaries": anns, "birthdays": [{"name": "Kid", "date": "10-31"}]}
         self.assertEqual(pick_theme(date(2026, 10, 31), self.ctx(themes=both))["name"], "birthday")
 
     def test_birthdays(self):
         bdays = [{"name": "Leap", "date": "2000-02-29"}, {"name": "Sam", "date": "06-02"}]
-        self.assertEqual(occasions_on(date(2027, 2, 28), bdays), [("Leap", 27)])
-        self.assertEqual(occasions_on(date(2028, 2, 28), bdays), [])
-        self.assertEqual(occasions_on(date(2026, 6, 2), bdays), [("Sam", None)])
+        names = lambda day: [(e["name"], n) for e, n in occasions_on(day, bdays)]
+        self.assertEqual(names(date(2027, 2, 28)), [("Leap", 27)])
+        self.assertEqual(names(date(2028, 2, 28)), [])
+        self.assertEqual(names(date(2026, 6, 2)), [("Sam", None)])
 
 
 if __name__ == "__main__":

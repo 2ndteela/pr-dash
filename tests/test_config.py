@@ -23,6 +23,8 @@ class ConfigTest(unittest.TestCase):
             {"hide": {"team_only": [{"repos": ["web"], "team": "acme/core"}]}},
             {"themes": {"birthdays": [{"name": "Sam", "date": "02-30"}]}},
             {"themes": {"anniversaries": [{"name": "", "date": "06-01"}]}},
+            {"themes": {"anniversaries": [{"name": "Sam", "date": "06-01", "type": " "}]}},
+            {"themes": {"anniversaries": [{"name": "Sam", "date": "06-01", "type": 3}]}},
         ]
         for user in bad:
             with self.subTest(user=user), self.assertRaises(ConfigError):

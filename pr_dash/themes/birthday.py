@@ -16,7 +16,7 @@ CAKE_PAL = {"f": "#ffb347", "c": "#cfe3ff", "w": "#f0f3f6", "r": "#f85149", "b":
             "p": "#db61a2", "y": "#e3b341", "d": "#4a525c"}
 
 def occasions_on(today, entries):
-    """[(name, years or None)] for config entries ({name, date}) falling on `today`. Feb 29 dates land on
+    """[(entry, years or None)] for config entries ({name, date, ...}) falling on `today`. Feb 29 dates land on
     Feb 28 in common years. Shared by birthdays and anniversaries."""
     out = []
     leap = calendar.isleap(today.year)
@@ -25,12 +25,12 @@ def occasions_on(today, entries):
         if (m, d) == (2, 29) and not leap:
             d = 28
         if (m, d) == (today.month, today.day):
-            out.append((b["name"].strip(), today.year - y if y and y < today.year else None))
+            out.append((b, today.year - y if y and y < today.year else None))
     return out
 
 @theme("birthday")
 def th_birthday(today, ctx, forced=False):
-    people = occasions_on(today, ctx["cfg"]["themes"]["birthdays"]) or ([(ctx["me"], None)] if forced else [])
+    people = [(e["name"].strip(), age) for e, age in occasions_on(today, ctx["cfg"]["themes"]["birthdays"])] or ([(ctx["me"], None)] if forced else [])
     if not people:
         return None
     names = " & ".join(esc(n) for n, _ in people) if len(people) < 3 else \

@@ -62,8 +62,11 @@ animations = true            # particles, fireworks and twinkling; also off if t
 # name = "Sam"
 # date = "1990-06-02"        # or "06-02"; Feb 29 birthdays show on Feb 28 in common years
 
-# Anniversaries: same format, ranked just below birthdays. With a year, the banner shows how many years
-# and the traditional gift for milestones (paper, tin, silver, gold...).
+# Anniversaries: same format, ranked just below birthdays; with a year, the banner shows how many years.
+# Optional `type` is free text shown in the title ("HAPPY WORK ANNIVERSARY, ..."). "wedding" (the default)
+# gets rings and the traditional gift for milestones (paper, tin, silver, gold...); "work" gets a briefcase
+# and confetti; anything else gets a heart.
 # [[themes.anniversaries]]
 # name = "Sam & Alex"
 # date = "2015-09-12"
+# type = "wedding"
